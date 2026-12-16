@@ -1,5 +1,5 @@
-"""The web dashboard: `supersprint.py serve`, a local server and one static page that show a
-project's runs live, from the screen model (`screens.py`).
+"""The web dashboard: `supersprint.py serve`, a local server that serves the board page at `/` and
+the screen page at `/screens`, live.
 
 Safety, because the page can see the code and will be able to act on runs:
 

@@ -1,11 +1,11 @@
 """The terminal UI: `supersprint.py tui`, the screen model (`screens.py`) drawn in a terminal with
 Textual, for people in tmux or over SSH.
 
-It is the second generic renderer, beside the browser page (`web/dashboard.js`). It knows only the
-screen's shape: the title, header lines, sections of rows with cells (text, tone, bold, drop),
-bars, blocks, children, links, the list beside an opened item, the notice, the keys on offer, the
-help and the filter. It never looks at a screen's title, kind or row keys, so a new screen built in
-`screens.py` shows here with no change.
+It is the second generic renderer, beside the screen page at `/screens` (`web/index.html`,
+`web/dashboard.js`). It knows only the screen's shape: the title, header lines, sections of rows
+with cells (text, tone, bold, drop), bars, blocks, children, links, the list beside an opened item,
+the notice, the keys on offer, the help and the filter. It never looks at a screen's title, kind or
+row keys, so a new screen built in `screens.py` shows here with no change.
 
 Keys go to the session unchanged (`translate` only renames Textual's key names to the browser's).
 The session's `focus` is the only cursor: rows are never focusable widgets. PageUp, PageDown, Home
