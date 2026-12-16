@@ -12,6 +12,7 @@ the screens (`screens.run_action`). Standard library only.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import sys
 from pathlib import Path
@@ -22,6 +23,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import boardmodel  # noqa: E402
 import runmodel  # noqa: E402
 import screens  # noqa: E402
+
+
+MAX_ANSWER = 2000  # characters in an answer to a planner (as `supersprint.py answer` takes)
 
 
 def parse_location(at: str) -> str | None:
@@ -103,13 +107,14 @@ class BoardSession:
             errors = [e for e in (got or {}).get("errors") or [] if isinstance(e, str)] if isinstance(got, dict) else []
             if error:
                 errors.append(error)
-        snaps, checks, details = boardmodel.gather(self.reader.runs_dir, now, self.reader.alive,
+        snaps, checks, details, questions = boardmodel.gather(self.reader.runs_dir, now, self.reader.alive,
                                                    builder=self.reader.builder, detailer=self.details)
         project = data.get("project") if isinstance(data.get("project"), dict) else {}
         listed = lambda key: data.get(key) if isinstance(data.get(key), list) else None  # noqa: E731
         stack = data.get("stack") if isinstance(data.get("stack"), dict) else None
         self.data = {"cards": listed("cards"), "notes": listed("notes")}
-        self.board = boardmodel.board(self.data["cards"], self.data["notes"], stack, snaps, checks, details, project, now)
+        self.board = boardmodel.board(self.data["cards"], self.data["notes"], stack, snaps, checks, details, project, now,
+                                      questions=questions)
         self.board["errors"] = errors
         self.snap = snaps[-1] if snaps else None
         self.snaps = {snap["runId"]: snap for snap in snaps}
@@ -166,16 +171,32 @@ class BoardSession:
 
     def act(self, action_id: str, tickets: list[str] | None = None, given: dict | None = None) -> tuple[int, dict]:
         """Run an action of the board just built: (HTTP status, answer). An unknown id is 404; one the
-        board does not offer for those tickets is 409 with the reason, and runs nothing."""
-        if not any(a.id == action_id for a in screens.ACTIONS):
+        board does not offer for those tickets is 409 with the reason, and runs nothing. `given` is
+        what the person typed, for an action that takes text ({"answer": "…"}); any other action, or
+        text that is empty or too long, is 400."""
+        known = next((a for a in screens.ACTIONS if a.id == action_id), None)
+        if known is None:
             return 404, {"ok": False, "notice": {"text": f"There is no action “{action_id}”.", "tone": "error"}}
-        if given:
-            return 400, {"ok": False, "notice": {"text": "This action takes no input.", "tone": "error"}}
+        refuse = lambda text: (400, {"ok": False, "notice": {"text": text, "tone": "error"}})  # noqa: E731
+        if known.input is None and given:
+            return refuse("This action takes no input.")
+        text = ""
+        if known.input is not None:
+            raw = (given or {}).get(known.input["name"]) if isinstance(given, dict) else None
+            if set(given or {}) - {known.input["name"]}:
+                return refuse("This action takes only an answer.")
+            text = raw.strip() if isinstance(raw, str) else ""
+            if not text:
+                return refuse("Type an answer first.")
+            if "\x00" in text or len(text) > MAX_ANSWER:
+                return refuse(f"An answer is plain text of at most {MAX_ANSWER} characters.")
         self.refresh()
         got = boardmodel.action_context(self.board, self.data, self.snap, action_id, tickets)
         if isinstance(got, str):
             return 409, {"ok": False, "notice": {"text": got, "tone": "error"}}
         action, c = got
+        if text:
+            c = dataclasses.replace(c, given=text)
         text, tone, ok = screens.run_action(self.run_command, action, c)
         if ok and self.inputs is not None:
             self.inputs.stale()  # a started or marked ticket moves on the board

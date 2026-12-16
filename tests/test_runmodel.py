@@ -146,6 +146,17 @@ class SnapshotTest(Base):
                          [("waited", "done", 141_000), ("re-plan", "done", 59_000), ("implement", "running", 179_000)])
         self.assertEqual(t["why"], "")
 
+    def test_a_plan_with_an_answer_is_a_re_plan_in_the_plan_phase(self):
+        def change(f):
+            f["run"]["tickets"]["827"] = {"ref": "#827", "name": "Archive runs", "stage": "plana1", "why": ""}
+            f["files"].update({"827.plan.prompt.md": "2026-10-27T11:33:00", "827.plan.json": "2026-10-27T11:34:00",
+                               "827.answers.json": "2026-10-27T11:36:00", "827.plana1.prompt.md": "2026-10-27T11:36:01"})
+            f["contents"]["827.answers.json"] = json.dumps([{"question": "q", "options": [], "answer": "a", "at": "", "plan": "plan"}])
+        t = self.ticket(self.build(change), "827")
+        steps = [(x["name"], x["state"]) for x in t["steps"] if x["name"] != "waited"]  # the fixture's #827 waited first
+        self.assertEqual((t["phase"], steps), ("Plan", [("plan", "done"), ("re-plan", "running")]))
+        self.assertFalse(runmodel.is_result("827.answers.json"))  # the person's answers are not an agent's
+
     def test_the_phases_move_as_the_runner_writes(self):
         builder = runmodel.Builder(runcase.fake_git)
         self.assertEqual(self.build(builder=builder)["phases"][2], {"name": "Review", "done": 1, "total": 2})

@@ -751,9 +751,10 @@ class HelpTest(ActBase):
                 self.assertRegex(a.why_not(c), r"^[A-Z].*\.$", a.id)
 
     def test_every_action_is_offered_with_its_key_where_it_applies_and_nothing_else_is(self):
-        self.assertEqual(set(self.CASES), {a.id for a in screens.ACTIONS})
-        keys = {a.key for a in screens.ACTIONS}
-        for a in screens.ACTIONS:
+        keyed = [a for a in screens.ACTIONS if a.input is None]  # an action that takes text runs from the board only
+        self.assertEqual(set(self.CASES), {a.id for a in keyed})
+        keys = {a.key for a in keyed}
+        for a in keyed:
             case, alive, place, focus = self.CASES[a.id]
             self.alive = alive
             s = self.session(case())
@@ -767,6 +768,27 @@ class HelpTest(ActBase):
             self.assertLessEqual({k["press"] for k in sc["help"]["rows"]} - keys, self.NAV, a.id)
             s.press(a.key)
             self.assertEqual(s.screen()["pending"], a.id)
+
+    def test_an_action_that_takes_text_is_never_offered_on_a_key(self):
+        answer = next(a for a in screens.ACTIONS if a.id == "answer")
+        self.assertEqual(answer.input, {"name": "answer", "kind": "text", "placeholder": "Your answer"})
+        snap = {"runId": "r1", "liveness": "finished"}
+        target = {"id": "828", "ref": "#828", "status": "needs-human", "why": "Keep it?", "question": True, "answered": False}
+        self.assertTrue(answer.applies(screens.Context("run", snap, target)))
+        self.assertEqual(answer.argv(screens.Context("run", snap, target, given="-keep")), ["answer", "r1", "828", "--", "-keep"])
+        live = {**snap, "liveness": "running"}
+        self.assertFalse(answer.applies(screens.Context("run", live, {**target, "answered": True})))  # it is on its way
+        self.assertTrue(answer.applies(screens.Context("run", snap, {**target, "answered": True})))  # the run that took it ended
+        self.assertFalse(answer.applies(screens.Context("run", snap, {**target, "question": False})))
+        self.assertIn("the run resumes", answer.sentence(screens.Context("run", {**snap, "liveness": "stopped"}, target)))
+        for case, alive, place, focus in self.CASES.values():
+            self.alive = alive
+            s = self.session(case())
+            s.press(place)
+            if focus:
+                self.move_to(s, focus)
+            self.assertNotIn(answer, s.offered())
+            self.assertNotIn("a", {k["press"] for k in s.press("?")["keys"]})
 
     def test_question_mark_opens_and_closes_the_help_and_esc_closes_it_first(self):
         s = self.session()

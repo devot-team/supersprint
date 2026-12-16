@@ -16,7 +16,7 @@
       "828.plan.json": "2026-10-27T11:34:10"
     },
     "contents": {
-      "828.plan.json": "{\"question\": \"Should the export keep the old CSV columns, or follow the new run schema?\"}"
+      "828.plan.json": "{\"feasible\": false, \"question\": \"Should the export keep the old CSV columns, or follow the new run schema?\", \"summary\": \"\", \"options\": [\"Keep the old columns\", \"Follow the new run schema\"]}"
     },
     "logAppend": [
       "2026-10-27T11:34:10 #828 needs-human: Should the export keep the old CSV columns, or follow the new run schema?"

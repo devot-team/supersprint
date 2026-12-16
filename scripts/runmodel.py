@@ -373,10 +373,14 @@ def window_of(model: str | None, learned: dict[str, int]) -> int | None:
 
 # --- the reader's rules ---------------------------------------------------------------------------
 
+# A plan's label: `plan`, `plan2` after a move, `plana1` once a person answered its planner (runner.PLAN_LABEL).
+PLAN_LABEL = r"plan[0-9]*(?:a[0-9]+)?"
+
+
 def phase_of(stage: str) -> str:
     if stage in ("done", "planned", "stopped"):
         return "Done"
-    if stage in ("queued", "waiting") or re.fullmatch(r"plan[0-9]*", stage):
+    if stage in ("queued", "waiting") or re.fullmatch(PLAN_LABEL, stage):
         return "Plan"
     if stage == "implement" or re.fullmatch(r"fix[0-9]*", stage) or re.fullmatch(r"resolve[0-9]*", stage):
         return "Build"
@@ -387,8 +391,8 @@ def phase_of(stage: str) -> str:
 
 def step_of(label: str) -> tuple[str, str]:
     """(key, name) of the step an agent label belongs to: one review round's agents are one step."""
-    if m := re.fullmatch(r"plan([0-9]*)", label):
-        return label, "re-plan" if m.group(1) else "plan"
+    if re.fullmatch(PLAN_LABEL, label):
+        return label, "plan" if label == "plan" else "re-plan"
     if m := re.match(r"(?:review|verify)([0-9]*)-", label):
         n = int(m.group(1) or 0)
         return f"review{n}", f"review {n + 1}" if n else "review"
@@ -403,7 +407,7 @@ def step_of(label: str) -> tuple[str, str]:
 
 def is_result(name: str) -> bool:
     """An agent result file: <ticket>.<label>.json, not a round, checks or the run's own files."""
-    return bool(re.fullmatch(r"[^.]+\.[^.]+\.json", name)) and not re.search(r"\.(round[0-9]+|checks)\.json\Z", name)
+    return bool(re.fullmatch(r"[^.]+\.[^.]+\.json", name)) and not re.search(r"\.(round[0-9]+|checks|answers)\.json\Z", name)
 
 
 def tokens_of(u: dict) -> int:
@@ -505,7 +509,7 @@ SKIP_ESTIMATE = {"ready", "deferred", "stopped", "planned", "needs-human"}
 
 
 def _kind_of_label(label: str) -> str | None:
-    if re.fullmatch(r"plan[0-9]*", label):
+    if re.fullmatch(PLAN_LABEL, label):
         return "plan"
     if label == "implement":
         return "implement"
@@ -720,7 +724,7 @@ class Builder:
         summary = ""
         if data is not None:
             data = data if isinstance(data, dict) else {}
-            if re.search(r"\.plan[0-9]*\.json\Z", entry["name"]):
+            if re.search(rf"\.{PLAN_LABEL}\.json\Z", entry["name"]):
                 n = len(data["files"]) if isinstance(data.get("files"), list) else 0
                 summary = f"{n} file{'' if n == 1 else 's'}"
             else:
@@ -878,7 +882,7 @@ class Builder:
         refs = {i: nz(_ticket(tickets_state, i).get("ref"), f"#{i}") for i in ids}
 
         summaries = {e["name"]: self._summary(run_dir, e) for e in entries.values()
-                     if re.search(r"\.(plan[0-9]*|round[0-9]+)\.json\Z", e["name"])}
+                     if re.search(rf"\.({PLAN_LABEL}|round[0-9]+)\.json\Z", e["name"])}
 
         tickets = []
         for tid in ids:
@@ -1083,7 +1087,7 @@ class Detailer:
 
     def _ticket(self, run_dir: Path, entries: dict[str, dict], run: dict, row: dict, now: int) -> dict:
         tid = row["id"]
-        plans = sorted((e for e in entries.values() if re.fullmatch(rf"{re.escape(tid)}\.plan\d*\.json", e["name"])),
+        plans = sorted((e for e in entries.values() if re.fullmatch(rf"{re.escape(tid)}\.{PLAN_LABEL}\.json", e["name"])),
                        key=lambda e: -e["mtimeMs"])
         data = _read_json(run_dir / plans[0]["name"]) if plans else None
         plan = None

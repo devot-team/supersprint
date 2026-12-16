@@ -411,6 +411,11 @@ class BoardTest(Base):
         self.act(tab, 409, action="stop-ticket", tickets=["825"])  # settled: it can't be stopped
         self.act(tab, 409, action="start", tickets=["824"])  # running, not ready
         self.act(tab, 400, action="stop-run", input={"text": "yes"})
+        self.act(tab, 400, action="stop-run", input={"answer": "yes"})  # only the answer takes text
+        for bad in ({"answer": 5}, {"answer": "x" * 2001}, {"answer": "x", "more": "y"}, "yes", ["yes"]):
+            with self.subTest(input=bad):
+                self.act(tab, 400, action="answer", tickets=["824"], input=bad)
+        self.act(tab, 409, action="answer", tickets=["824"], input={"answer": "yes"})  # it asked nothing
         for bad in ({}, {"action": 1}, {"action": "stop-run", "tickets": "824"}, {"action": "stop-run", "tickets": [824]},
                     {"action": "stop-run", "tickets": ["x" * 201]}, {"action": "stop-run", "tickets": ["900"] * 51}):
             with self.subTest(body=bad):

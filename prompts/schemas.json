@@ -41,6 +41,12 @@
         "items": {
           "type": "string"
         }
+      },
+      "options": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
       }
     },
     "required": [
@@ -51,7 +57,8 @@
       "steps",
       "risks",
       "planMarkdown",
-      "knowledge"
+      "knowledge",
+      "options"
     ]
   },
   "build": {

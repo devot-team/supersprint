@@ -62,7 +62,11 @@ log for 10 minutes or more: an agent may be hung, so check the newest stage log 
 - **Ready to ship:** ref, name, commit message, number of fix rounds. High-risk tickets first.
 - **Needs you:** ref, and the exact question or blocker. The handoff note (`handoffs/<id>.md` in
   the state folder) and the stage logs in the run folder say what happened. When the user fixes
-  the ticket by hand in its worktree, `$AL mark <id> ready` hands it to ship.
+  the ticket by hand in its worktree, `$AL mark <id> ready` hands it to ship. When the planner
+  asked a question, `$AL board` lists it under `attention` with kind `question` and the `options`
+  the planner offered. Give the user the question and the options, then pass their reply on with
+  `$AL answer <run id> <id> -- "<their answer>"`. The ticket is planned again with it, and the run
+  resumes or carries on by itself.
 - **Deferred:** ref and the reason. These tickets run in a later sprint. With `commitAtHandoff`
   on, a ticket that overlaps another, waits for one, or is over `maxParallel` is not deferred: it
   waits in the same run and builds on the finished ticket's commit. It is deferred only when the

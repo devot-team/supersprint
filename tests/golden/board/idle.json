@@ -214,6 +214,21 @@
       "inputs": []
     },
     {
+      "id": "answer",
+      "label": "Answer the ticket",
+      "scope": "ticket",
+      "enabled": false,
+      "reason": "Only a planner's question can be answered.",
+      "confirm": "Send this answer to the ticket's planner? It plans the ticket again with it.",
+      "inputs": [
+        {
+          "name": "answer",
+          "kind": "text",
+          "placeholder": "Your answer"
+        }
+      ]
+    },
+    {
       "id": "start",
       "label": "Start #900 #901",
       "scope": "board",

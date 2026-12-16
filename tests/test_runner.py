@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -71,7 +72,7 @@ def ticket(tid):
             "worktree": f"/w/{tid}", "branch": f"feat/{tid}-x", "base": "origin/main"}
 
 
-class LoopTest(unittest.TestCase):
+class LoopBase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.project = {"root": str(self.tmp), "dir": str(self.tmp), "briefPath": str(self.tmp / "brief.md"),
@@ -89,6 +90,8 @@ class LoopTest(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             return runner.Loop(run, adapter, checker).execute()
 
+
+class LoopTest(LoopBase):
     def test_full_run(self):
         fake = FakeAdapter()
         summary = self.execute(self.make_run(["1", "2", "3", "4", "5", "6"]), fake)
@@ -603,6 +606,141 @@ class LoopTest(unittest.TestCase):
             self.assertIn("#1", text)
 
 
+class AskingAdapter(FakeAdapter):
+    """FakeAdapter, but a plan made with a person's answer (`plana1`, …) plans; with `again`, it asks again."""
+
+    def __init__(self, again=False, on_implement=None, **kw):
+        super().__init__(**kw)
+        self.again, self.on_implement, self.prompts = again, on_implement, {}
+
+    def __call__(self, *, tool, prompt, schema, cwd, mode, log_path, **kw):
+        tid, label = Path(log_path).name.split(".")[:2]
+        if self.fail:
+            raise RuntimeError("adapter should not be called")
+        self.prompts[(tid, label)] = prompt
+        if label == "implement" and self.on_implement:
+            self.on_implement(tid)
+        if runner.PLAN_LABEL.fullmatch(label) and label != "plan":
+            self.calls.append((tid, label, tool, mode))
+            if self.again:
+                return {"feasible": False, "question": "which region?", "summary": "", "files": [], "steps": [], "risks": [],
+                        "planMarkdown": "", "knowledge": [], "options": []}
+            return {"feasible": True, "question": None, "summary": "s", "files": FILES[tid], "steps": [], "risks": [],
+                    "planMarkdown": f"# Plan for {tid}\n", "knowledge": [], "options": []}
+        out = super().__call__(tool=tool, prompt=prompt, schema=schema, cwd=cwd, mode=mode, log_path=log_path, **kw)
+        if label == "plan" and tid == "6":
+            out["options"] = ["tenant A", "tenant B"]
+        return out
+
+
+class AnswerTest(LoopBase):
+    """A planner's question, the person's answer, and the ticket planned again with it."""
+
+    def answer(self, run, tid, text):
+        q = runner.open_question(run.dir, tid)
+        self.assertIsNotNone(q)
+        return runner.add_answer(run.dir, tid, q, text)
+
+    def test_a_question_is_answered_and_a_resume_plans_with_the_answer_once(self):
+        run = self.make_run(["1", "6"])
+        self.execute(run, AskingAdapter())
+        q = runner.open_question(run.dir, "6")
+        self.assertEqual(q, {"text": "which tenant?", "options": ["tenant A", "tenant B"], "plan": "plan", "answer": None})
+        self.assertEqual(run.state()["tickets"]["6"]["asked"], "plan")
+        self.assertIsNone(runner.open_question(run.dir, "1"))  # it did not ask
+        self.answer(run, "6", "tenant B")
+        self.assertEqual(runner.open_question(run.dir, "6")["answer"]["answer"], "tenant B")
+        fake = AskingAdapter()
+        summary = self.execute(runner.Run.load(run.dir), fake)
+        self.assertIn("## Your earlier questions", fake.prompts[("6", "plana1")])
+        self.assertIn("which tenant?", fake.prompts[("6", "plana1")])
+        self.assertIn("Answer: tenant B", fake.prompts[("6", "plana1")])
+        self.assertNotIn(("1", "plan"), [c[:2] for c in fake.calls])  # every other call came from the cache
+        self.assertIn("#6", [r["ref"] for r in summary["ready"]])
+        self.assertEqual(summary["needsHuman"], [])
+        self.assertEqual(run.state()["tickets"]["6"]["status"], "ready")
+        self.assertIsNone(runner.open_question(run.dir, "6"))
+        again = AskingAdapter(fail=True)  # a second resume asks no agent: plana1 is saved
+        self.assertIn("#6", [r["ref"] for r in self.execute(runner.Run.load(run.dir), again)["ready"]])
+
+    def test_a_plan_made_with_the_answer_can_ask_again(self):
+        run = self.make_run(["6"])
+        self.execute(run, AskingAdapter())
+        self.answer(run, "6", "tenant B")
+        summary = self.execute(runner.Run.load(run.dir), AskingAdapter(again=True))
+        self.assertEqual([n["question"] for n in summary["needsHuman"]], ["which region?"])
+        q = runner.open_question(run.dir, "6")
+        self.assertEqual((q["text"], q["plan"], q["answer"]), ("which region?", "plana1", None))
+        self.answer(run, "6", "eu")
+        fake = AskingAdapter()
+        self.execute(runner.Run.load(run.dir), fake)
+        self.assertIn("Answer: eu", fake.prompts[("6", "plana2")])
+        self.assertIn("Answer: tenant B", fake.prompts[("6", "plana2")])
+
+    def test_a_reason_that_is_not_the_plans_question_is_not_one(self):
+        run = self.make_run(["6"])
+        self.execute(run, AskingAdapter())
+        run.update(ticket=("6", {"why": "the planner failed"}))
+        self.assertIsNone(runner.open_question(run.dir, "6"))
+
+    def test_a_live_run_picks_the_answer_up_and_builds_the_ticket(self):
+        run = self.make_run(["1", "6"])
+
+        def answer_while_building(tid):
+            if tid != "1":
+                return
+            deadline = time.monotonic() + 10
+            while runner.open_question(run.dir, "6") is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.answer(run, "6", "tenant A")
+
+        fake = AskingAdapter(on_implement=answer_while_building)
+        with unittest.mock.patch.object(runner, "ANSWER_POLL_SECONDS", 0.02):
+            summary = self.execute(run, fake)
+        self.assertEqual(sorted(r["ref"] for r in summary["ready"]), ["#1", "#6"])
+        self.assertEqual(summary["needsHuman"], [])
+        self.assertIn(("6", "implement"), [c[:2] for c in fake.calls])
+        self.assertIn("answered; planning it again", (run.dir / "log.txt").read_text())
+
+    def test_a_run_of_one_ticket_takes_up_another_answered_meanwhile(self):
+        run = self.make_run(["1", "6", "7"])
+
+        class TwoAsk(AskingAdapter):
+            def __call__(self, *, log_path, **kw):
+                tid, label = Path(log_path).name.split(".")[:2]
+                if (tid, label) == ("7", "plan"):
+                    self.calls.append((tid, label, "", ""))
+                    return {"feasible": False, "question": "which colour?", "summary": "", "files": [], "steps": [],
+                            "risks": [], "planMarkdown": "", "knowledge": [], "options": []}
+                return super().__call__(log_path=log_path, **kw)
+
+        self.execute(run, TwoAsk())
+        self.answer(run, "6", "tenant A")
+        fake = TwoAsk(on_implement=lambda tid: tid == "6" and self.answer(run, "7", "blue"))
+        with redirect_stdout(io.StringIO()), unittest.mock.patch.object(runner, "ANSWER_POLL_SECONDS", 0.02):
+            summary = runner.Loop(runner.Run.load(run.dir), fake, lambda w, c: [], only={"6"}).execute()
+        self.assertIn(("7", "plana1"), [c[:2] for c in fake.calls])
+        self.assertEqual(sorted(r["ref"] for r in summary["ready"]), ["#1", "#6", "#7"])
+        self.assertEqual(summary["needsHuman"], [])
+        self.assertIsNone(run.state().get("only"))
+
+    def test_only_runs_the_answered_ticket_and_leaves_the_others_alone(self):
+        run = self.make_run(["1", "6"])
+        self.execute(run, AskingAdapter())
+        note = self.tmp / "handoffs" / "1.md"
+        note.write_text(note.read_text().replace("status: ready", "status: shipped"))  # marked since, by a person
+        before = note.read_text()
+        self.answer(run, "6", "tenant A")
+        fake = AskingAdapter()
+        with redirect_stdout(io.StringIO()):
+            summary = runner.Loop(runner.Run.load(run.dir), fake, lambda w, c: [], only={"6"}).execute()
+        self.assertEqual({c[0] for c in fake.calls}, {"6"})
+        self.assertEqual(note.read_text(), before)
+        self.assertEqual(sorted(r["ref"] for r in summary["ready"]), ["#1", "#6"])  # #1's entry is the earlier run's
+        self.assertEqual(summary["needsHuman"], [])
+        self.assertEqual(run.state()["summary"], summary)
+
+
 class RunCommandTest(unittest.TestCase):
     """`supersprint.py run` end to end on a real clone with the file tracker and a fake adapter."""
 
@@ -635,6 +773,100 @@ class RunCommandTest(unittest.TestCase):
     def tearDown(self):
         self.adapters.run_agent = self._orig
         os.chdir(self.cwd)
+
+    def cli(self, *argv):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            al.main(list(argv))
+        return out.getvalue()
+
+    def asked_run(self):
+        """A finished run where #6's planner asked, its runner gone."""
+        printed = self.cli("run")
+        run_id = json.loads(printed[printed.index('{\n  "run"'):])["run"]
+        run_dir = self.clone / ".git" / "supersprint" / "runs" / run_id
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        state = json.loads((run_dir / "run.json").read_text())
+        (run_dir / "run.json").write_text(json.dumps({**state, "pid": gone.pid}))
+        return run_id, run_dir
+
+    def spawned(self, *argv):
+        started, real = [], subprocess.Popen
+
+        class Started:
+            pid = 4242
+
+        def popen(cmd, *args, **kw):  # the detached runner is recorded; git and the rest really run
+            if cmd[:1] != [sys.executable]:
+                return real(cmd, *args, **kw)
+            started.append(cmd)
+            return Started()
+
+        with unittest.mock.patch.object(al.subprocess, "Popen", popen):
+            out = json.loads(self.cli(*argv))
+        return out, started
+
+    def test_answer_refuses_what_it_cannot_answer(self):
+        run_id, run_dir = self.asked_run()
+        for argv, says in ((["nope", "6", "x"], "No run nope"), ([run_id, "8", "x"], "Ticket 8 is not in run"),
+                           ([run_id, "1", "x"], "#1 has no planner's question"), ([run_id, "6", "  "], "Type an answer"),
+                           ([run_id, "6", "x" * 2001], "at most 2000")):
+            with self.subTest(argv=argv[:2]), self.assertRaises(SystemExit) as raised:
+                self.cli("answer", *argv)
+            self.assertIn(says, str(raised.exception))
+        self.assertFalse(runner.answers_path(run_dir, "6").exists())
+
+    def test_answer_on_a_finished_run_runs_that_ticket_alone_again(self):
+        run_id, run_dir = self.asked_run()
+        out, started = self.spawned("answer", run_id, "6", "--", "-keep the old one")
+        [entry] = runner.read_answers(run_dir, "6")
+        self.assertEqual((entry["question"], entry["answer"], entry["plan"]), ("which tenant?", "-keep the old one", "plan"))
+        [cmd] = started
+        self.assertEqual(cmd[-5:], ["run", "--resume", run_id, "--only", "6"])
+        state = json.loads((run_dir / "run.json").read_text())
+        self.assertEqual((state["finished"], state["pid"], out["answered"]), (None, 4242, True))
+        self.assertEqual(runner.open_question(run_dir, "6")["answer"]["answer"], "-keep the old one")
+
+    def test_answer_on_a_stopped_run_resumes_it(self):
+        run_id, run_dir = self.asked_run()
+        state = json.loads((run_dir / "run.json").read_text())
+        (run_dir / "run.json").write_text(json.dumps({**state, "finished": None}))
+        os.utime(run_dir / "heartbeat.json", (0, 0))  # its heartbeat is long stale: the runner died
+        out, started = self.spawned("answer", run_id, "6", "tenant A")
+        [cmd] = started
+        self.assertEqual(cmd[-3:], ["run", "--resume", run_id])
+        self.assertEqual(runner.read_answers(run_dir, "6")[0]["answer"], "tenant A")
+
+    def test_a_stopped_run_of_one_ticket_resumes_that_ticket_only(self):
+        run_id, run_dir = self.asked_run()
+        note = self.clone / ".git" / "supersprint" / "handoffs" / "1.md"
+        before = note.read_text()
+        q = runner.open_question(run_dir, "6")
+        runner.add_answer(run_dir, "6", q, "tenant A")
+        state = json.loads((run_dir / "run.json").read_text())
+        (run_dir / "run.json").write_text(json.dumps({**state, "finished": None, "only": ["6"]}))  # stopped midway
+        self.adapters.run_agent = fake = AskingAdapter()
+        printed = self.cli("run", "--resume", run_id)
+        summary = json.loads(printed[printed.index('{\n  "run"'):])
+        self.assertEqual({c[0] for c in fake.calls}, {"6"})
+        self.assertEqual(note.read_text(), before)
+        self.assertEqual(sorted(r["ref"] for r in summary["ready"]), ["#1", "#6"])
+
+    def test_answering_the_same_question_again_replaces_the_answer(self):
+        run_id, run_dir = self.asked_run()
+        self.spawned("answer", run_id, "6", "tenant A")
+        state = json.loads((run_dir / "run.json").read_text())
+        (run_dir / "run.json").write_text(json.dumps({**state, "finished": "2026-12-16T10:00:00", "pid": None}))
+        self.spawned("answer", run_id, "6", "tenant B")  # the run it started died before it planned
+        self.assertEqual([a["answer"] for a in runner.read_answers(run_dir, "6")], ["tenant B"])
+
+    def test_run_only_needs_a_resume_and_a_ticket_of_that_run(self):
+        run_id, _ = self.asked_run()
+        with self.assertRaises(SystemExit):
+            self.cli("run", "--only", "6")
+        with self.assertRaises(SystemExit):
+            self.cli("run", "--resume", run_id, "--only", "8")
 
     def test_run_and_status(self):
         out = io.StringIO()
@@ -900,6 +1132,32 @@ class StackingRunTest(unittest.TestCase):
         self.assertEqual(git("-C", str(self.clone), "log", "-1", "--format=%s", "feat/3-three"), "feat: ticket 3")
         state = json.loads((self.state / "runs" / summary["run"] / "run.json").read_text())
         self.assertEqual(state["tickets"]["3"]["commit"], self.rev("feat/3-three"))
+
+    def test_a_stacked_ticket_that_asked_plans_again_on_its_new_base_and_runs_alone(self):
+        class Asks(GitAdapter):
+            def __call__(self, *, log_path, **kw):
+                tid, label = Path(log_path).name.split(".")[:2]
+                if (tid, label) == ("2", "plan2"):
+                    self.calls.append((tid, label))
+                    return {"feasible": False, "question": "keep the old name?", "summary": "", "files": [], "steps": [],
+                            "risks": [], "planMarkdown": "", "knowledge": [], "options": ["yes", "no"]}
+                return super().__call__(log_path=log_path, **kw)
+
+        summary = self.run_cli(Asks())
+        self.assertEqual([n["ref"] for n in summary["needsHuman"]], ["#2"])
+        run_dir = self.state / "runs" / summary["run"]
+        q = runner.open_question(run_dir, "2")
+        self.assertEqual((q["text"], q["plan"], q["options"]), ("keep the old name?", "plan2", ["yes", "no"]))
+        runner.add_answer(run_dir, "2", q, "yes")
+        notes = {tid: (self.state / "handoffs" / f"{tid}.md").read_text() for tid in ("1", "3")}
+        fake = Asks()
+        again = self.run_cli(fake, "--resume", summary["run"], "--only", "2")
+        self.assertIn(("2", "plan2a1"), fake.calls)                  # planned again on #1's code, with the answer
+        self.assertEqual({tid for tid, _ in fake.calls}, {"2"})     # nothing else ran
+        self.assertEqual(sorted(r["ref"] for r in again["ready"]), ["#1", "#2", "#3"])
+        self.assertEqual(again["needsHuman"], [])
+        self.assertEqual({tid: (self.state / "handoffs" / f"{tid}.md").read_text() for tid in ("1", "3")}, notes)
+        self.assertEqual(self.note("2")["base"], "feat/1-one")
 
     def test_two_blockers_are_put_in_a_line_and_a_conflict_goes_to_a_resolve_agent(self):
         self.configure([{"id": 1, "name": "One", "status": "Todo"}, {"id": 3, "name": "Three", "status": "Todo"},

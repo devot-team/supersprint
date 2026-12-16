@@ -44,6 +44,10 @@ STALE_BEATS = 3         # a heartbeat older than this many intervals is stale
 QUIET_SECONDS = 600     # a live run with no run.json or log change for this long is quiet
 SNAPSHOT_SECONDS = 1.0  # how often a live run looks for changes to write into snapshot.json
 SNAPSHOT_REBUILD_SECONDS = 10  # and rebuilds it anyway: the diff sizes live in the worktrees
+ANSWER_POLL_SECONDS = 1.0  # how often a live run with an open question looks for its answer
+# A plan's label: `plan`, `plan2` after the ticket moved onto other work, and an `a<k>` suffix once a
+# person answered k of its planner's questions (`plana1`, `plan2a1`).
+PLAN_LABEL = re.compile(r"plan([0-9]*)(?:a([0-9]+))?")
 
 
 def render(template: str, /, **values) -> str:
@@ -266,6 +270,96 @@ def write_handoff_file(state_dir: Path, run_id: str, t: dict, res: dict, h: dict
 
 def now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+# --- a planner's question and the person's answers ---------------------------------------------------
+#
+# A planner that cannot plan without a person's decision returns `feasible: false` with a question (and
+# maybe options); the ticket then needs a person, its `why` is the question, and run.json's `asked`
+# names the plan that asked. `supersprint.py answer` adds the reply to `<run>/<id>.answers.json`, a list
+# of {question, options, answer, at, plan}. The next plan of that ticket reads every answer, so a resume
+# never asks the same question again.
+
+def answers_path(run_dir: Path, tid: str) -> Path:
+    return Path(run_dir) / f"{tid}.answers.json"
+
+
+def read_answers(run_dir: Path, tid: str) -> list[dict]:
+    try:
+        data = json.loads(answers_path(run_dir, tid).read_text())
+    except (OSError, ValueError):
+        return []
+    return [a for a in data if isinstance(a, dict) and isinstance(a.get("answer"), str)] if isinstance(data, list) else []
+
+
+def add_answer(run_dir: Path, tid: str, question: dict, answer: str) -> dict:
+    """Record a person's answer to an open question (`open_question`), atomically: the runner may be
+    reading the file."""
+    entry = {"question": question["text"], "options": list(question.get("options") or []), "answer": answer,
+             "at": now(), "plan": question["plan"]}
+    answers = read_answers(run_dir, tid)
+    if answers and answers[-1].get("plan") == question["plan"]:
+        answers[-1] = entry  # a new answer to the same question, before any plan read the last: it replaces it
+    else:
+        answers.append(entry)
+    path = answers_path(run_dir, tid)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(answers, indent=2))
+    tmp.replace(path)
+    return entry
+
+
+def _asked_label(run_dir: Path, tid: str, st: dict) -> str | None:
+    """The label of the plan that asked: run.json says, and a run written before it did has its newest plan."""
+    if "asked" in st:
+        return st["asked"] if isinstance(st["asked"], str) and PLAN_LABEL.fullmatch(st["asked"]) else None
+    found = []
+    for path in Path(run_dir).glob(f"{tid}.plan*.json"):
+        label = path.name[len(tid) + 1:-len(".json")]
+        if PLAN_LABEL.fullmatch(label):
+            found.append((path.stat().st_mtime, label))
+    return max(found)[1] if found else None
+
+
+def open_question(run_dir: Path, tid: str, state: dict | None = None) -> dict | None:
+    """The planner's question a ticket that needs a person waits on, or None when it needs a person
+    for another reason: {text, options, plan (the label that asked), answer (the answer given to it,
+    or None)}. It is a question only when that plan said it was infeasible with exactly the ticket's
+    reason, so the runner's own trouble ("the planner failed") never reads as one."""
+    run_dir = Path(run_dir)
+    if state is None:
+        try:
+            state = json.loads((run_dir / "run.json").read_text())
+        except (OSError, ValueError):
+            return None
+    st = (state.get("tickets") or {}).get(tid) or {}
+    if st.get("status") != "needs-human" or not st.get("why"):
+        return None
+    label = _asked_label(run_dir, tid, st)
+    if not label:
+        return None
+    try:
+        plan = json.loads((run_dir / f"{tid}.{label}.json").read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(plan, dict) or plan.get("feasible") is not False:
+        return None
+    text = plan.get("question") or plan.get("summary") or ""
+    if text != st["why"]:
+        return None
+    options = [o for o in plan.get("options") or [] if isinstance(o, str) and o.strip()]
+    answer = next((a for a in reversed(read_answers(run_dir, tid)) if a.get("plan") == label), None)
+    return {"text": text, "options": options, "plan": label, "answer": answer}
+
+
+def answers_note(answers: list[dict]) -> str:
+    """For the planner: the questions it asked before and the person's answers."""
+    if not answers:
+        return ""
+    lines = ["## Your earlier questions", "", "You asked a person these before planning this ticket; their answers follow.", ""]
+    for n, a in enumerate(answers, 1):
+        lines += [f"{n}. Question: {a.get('question') or ''}", f"   Answer: {a['answer']}"]
+    return "\n".join([*lines, "", "Plan with these answers; do not ask again."])
 
 
 @dataclass
@@ -553,8 +647,10 @@ def liveness(run_dir: Path, state: dict, now_ts: float | None = None, interval: 
 
 class Loop:
     def __init__(self, run: Run, adapter: Adapter, checker: Callable[[str, list[str]], list[dict]] = run_checks,
-                 stack: Stacker | None = None):
+                 stack: Stacker | None = None, only: set[str] | None = None):
         self.run, self.adapter, self.checker, self.stack = run, adapter, checker, stack
+        self.only = {str(i) for i in only} if only else None  # run these tickets only (a finished run, answered)
+        self._planned: dict[str, tuple[str, dict | None]] = {}  # id -> (label, plan) of its latest plan
         self.p = run.project
         review = self.p.get("review") or {}
         self.lenses = [x for x in review.get("lenses", DEFAULT_LENSES) if x in LENSES] or list(DEFAULT_LENSES)
@@ -700,7 +796,17 @@ class Loop:
     # --- stages ---------------------------------------------------------------
 
     def plan(self, t: dict, label: str = "plan") -> dict | None:
-        plan = self.call(t, label, "plan", render("plan", **self.values(t)), "plan")
+        """Plan a ticket. Once a person answered k of its planner's questions, the label is
+        `<label>a<k>` and the prompt holds every question and answer: it depends only on the saved
+        answers, so a resume replays it."""
+        answers = read_answers(self.run.dir, t["id"])
+        if answers:
+            label = f"{label}a{len(answers)}"
+            if not (self.run.dir / f"{t['id']}.{label}.json").is_file():
+                # it no longer waits on a person: planning with the answer is its next step
+                self.run.update(ticket=(t["id"], {"status": "", "why": "", "asked": None}))
+        plan = self.call(t, label, "plan", render("plan", **self.values(t, answersNote=answers_note(answers))), "plan")
+        self._planned[t["id"]] = (label, plan)
         if plan and plan.get("planMarkdown"):
             plans = Path(self.p["dir"]) / "plans"
             plans.mkdir(parents=True, exist_ok=True)
@@ -1042,7 +1148,8 @@ class Loop:
         self._stop_ids = set()
         prev = arm_stop_signal()
         try:
-            self.run.update(started=now(), finished=None, pid=os.getpid())
+            # `only` is saved, so a resume of this run after a stop runs the same tickets
+            self.run.update(started=now(), finished=None, pid=os.getpid(), only=sorted(self.only) if self.only else None)
             with Heartbeat(self.run.dir, self.run.heartbeat_seconds), SnapshotWriter(self.run), StopWatch(self):
                 return self._execute()
         finally:
@@ -1050,8 +1157,40 @@ class Loop:
                 signal.signal(signal.SIGUSR1, prev)
                 _STOP_WAKE.clear()
 
+    def asked_label(self, t: dict, why: str) -> str | None:
+        """The label of the plan whose question `why` is, when the ticket's latest plan asked it."""
+        label, plan = self._planned.get(t["id"], ("", None))
+        if plan and plan.get("feasible") is False and (plan.get("question") or plan.get("summary")) == why:
+            return label
+        return None
+
+    def answered_base(self, t: dict) -> str:
+        """The label a first plan of this run takes: `plan`, or once answered, the base of the plan the
+        last answer replied to (`plan2` for a ticket that asked after it moved), so a ticket run alone
+        (`only`) plans where it asked."""
+        answers = read_answers(self.run.dir, t["id"])
+        m = PLAN_LABEL.fullmatch(str(answers[-1].get("plan") or "")) if answers else None
+        return f"plan{m.group(1)}" if m else "plan"
+
+    def answered_waiting(self) -> list[tuple[str, str]]:
+        """(id, the label of the plan that asked) of the run's tickets that wait on a planner's question
+        a person has answered since. Read from the run folder, so it finds a ticket this process did
+        not plan as well (a finished run's other question, answered while one ticket runs `only`)."""
+        ids = {t["id"] for t in self.run.tickets}
+        waiting = [path.name[:-len(".answers.json")] for path in self.run.dir.glob("*.answers.json")]
+        waiting = [tid for tid in waiting if tid in ids]
+        if not waiting:
+            return []
+        state = self.run.state()
+        out = []
+        for tid in sorted(waiting):
+            q = open_question(self.run.dir, tid, state)
+            if q and q["answer"]:
+                out.append((tid, q["plan"]))
+        return out
+
     def _execute(self) -> dict:
-        tickets = self.run.tickets
+        tickets = [t for t in self.run.tickets if self.only is None or t["id"] in self.only]
         self.run.log(f"run {self.run.id}: {len(tickets)} ticket(s), tools " +
                      ", ".join(f"{s}={self.run.tool(s)}" for s in STAGES))
 
@@ -1063,7 +1202,7 @@ class Loop:
             if blockers_of(t):
                 return None  # planned later, once it has been moved onto the tickets it waits for
             try:
-                return self.plan(t)
+                return self.plan(t, self.answered_base(t))
             except TicketStopped:
                 self.mark_stopped(t)
                 return STOPPED
@@ -1083,7 +1222,8 @@ class Loop:
 
         def human(t: dict, question: str) -> None:
             needs_human.append({"id": t["id"], "ref": t["ref"], "name": t["name"], "question": question})
-            self.run.update(ticket=(t["id"], {"stage": "done", "status": "needs-human", "why": question}))
+            asked = self.asked_label(t, question)  # a planner's question, which `answer` can reply to
+            self.run.update(ticket=(t["id"], {"stage": "done", "status": "needs-human", "why": question, "asked": asked}))
 
         def hold(t: dict, plan: dict, on: set) -> None:
             later.append({"t": t, "plan": plan, "on": on})
@@ -1134,7 +1274,8 @@ class Loop:
             summary = {"stoppedAfter": "plan", "plans": [{"id": t["id"], "ref": t["ref"], **plan} for t, plan in batch],
                        "waiting": [{"id": w["t"]["id"], "ref": w["t"]["ref"], "waitsFor": sorted(w["on"])} for w in later],
                        "deferred": deferred, "needsHuman": needs_human}
-            self.run.update(summary=summary, finished=now())
+            summary = self.merged(summary)
+            self.run.update(summary=summary, finished=now(), only=None)
             self.run.log(f"run {self.run.id} finished")
             return summary
 
@@ -1145,7 +1286,7 @@ class Loop:
         results.update({d["id"]: {"status": "deferred"} for d in deferred})
         order: list[str] = []        # ids in the order they finished
         holding: dict = {}           # claim -> the running ticket that holds it
-        running: dict = {}           # future -> (ticket, its claims)
+        running: dict = {}           # future -> (ticket, its claims, "chain" or "replan")
         stacks: dict = {}            # id -> how many times it was moved onto other tickets
 
         with ThreadPoolExecutor(self.parallel) as pool:
@@ -1161,7 +1302,44 @@ class Loop:
                 mine = claims(plan, exclusive)
                 for c in mine:
                     holding[c] = t
-                running[pool.submit(self.chain, t, plan)] = (t, mine)
+                running[pool.submit(self.chain, t, plan)] = (t, mine, "chain")
+
+            def replan(t: dict, base: str):
+                try:
+                    return self.plan(t, base)
+                except TicketStopped:
+                    return STOPPED
+
+            def pick_up(tid: str, asked: str) -> None:
+                """A person answered this ticket's planner: plan it again with the answer, in this process."""
+                base = PLAN_LABEL.fullmatch(asked)
+                t = next(x for x in self.run.tickets if x["id"] == tid)  # as moved, when it was stacked
+                busy = {w["t"]["id"] for w in later} | {v[0]["id"] for v in running.values()}
+                if self.halted(tid) or tid in busy:
+                    return  # it waits or runs here already (run.json still says what an earlier process saw)
+                if tid not in refs:  # a ticket of the run this process left alone (`only`): it runs here now
+                    tickets.append(t)
+                    refs[tid] = t["ref"]
+                    self.only.add(tid)
+                    self.run.update(only=sorted(self.only))
+                needs_human[:] = [n for n in needs_human if n["id"] != tid]
+                results.pop(tid, None)
+                self.run.update(ticket=(tid, {"status": "", "stage": "queued", "why": "", "asked": None}))
+                self.run.log(f"{t['ref']}: answered; planning it again")
+                running[pool.submit(replan, t, f"plan{base.group(1)}")] = (t, set(), "replan")
+
+            def planned(t: dict, plan) -> None:
+                """A plan made after an answer goes the way a first plan goes."""
+                if plan is STOPPED:
+                    stopped_result(t)
+                elif not plan:
+                    results[t["id"]] = {"status": "deferred"}
+                    defer(t, "planner failed; run it again")
+                elif not plan["feasible"]:
+                    results[t["id"]] = {"status": "needs-human"}
+                    human(t, plan.get("question") or plan["summary"])
+                else:
+                    hold(t, plan, set())
 
             def wake() -> None:
                 if self.run_halted():
@@ -1204,9 +1382,22 @@ class Loop:
             for t, plan in batch:
                 start(t, plan)
             wake()
-            while running:
-                for f in wait(running, return_when=FIRST_COMPLETED)[0]:
-                    t, mine = running.pop(f)
+            while True:
+                if not self.run_halted():
+                    for tid, asked in self.answered_waiting():
+                        pick_up(tid, asked)
+                if not running:
+                    break  # nothing runs and no answer waits: the run is over
+                for f in wait(running, timeout=ANSWER_POLL_SECONDS, return_when=FIRST_COMPLETED)[0]:
+                    t, mine, kind = running.pop(f)
+                    if kind == "replan":
+                        try:
+                            plan = f.result()
+                        except Exception as e:  # noqa: BLE001
+                            self.run.log(f"{t['ref']} plan crashed: {e}")
+                            plan = None
+                        planned(t, plan)
+                        continue
                     try:
                         r = f.result()
                     except TicketStopped:
@@ -1252,9 +1443,24 @@ class Loop:
             "deferred": deferred,
             "stopped": stopped,
         }
-        self.run.update(summary=summary, finished=now())
+        summary = self.merged(summary)
+        self.run.update(summary=summary, finished=now(), only=None)
         self.run.log(f"run {self.run.id} finished")
         return summary
+
+    def merged(self, summary: dict) -> dict:
+        """The run's summary: this one, or with `only`, the saved one with those tickets' entries
+        replaced by this run's."""
+        if self.only is None:
+            return summary
+        old = self.run.state().get("summary") or {}
+        out = dict(old)
+        for key, value in summary.items():
+            if isinstance(value, list) and isinstance(old.get(key), list):
+                out[key] = [x for x in old[key] if not (isinstance(x, dict) and x.get("id") in self.only)] + value
+            else:
+                out[key] = value
+        return out
 
 
 def run_state(state: dict) -> str:
