@@ -54,6 +54,17 @@
     </form>
   </dialog>
 
+  <dialog id="new-ticket" class="sheet new-ticket" aria-labelledby="new-ticket-title">
+    <form method="dialog">
+      <h2 id="new-ticket-title">New ticket</h2>
+      <div id="new-ticket-fields" class="fields"></div>
+      <div class="sheet-buttons">
+        <button id="new-ticket-cancel" type="button" class="ghost">Cancel</button>
+        <button id="new-ticket-ok" value="ok" type="submit" class="primary">Add to the backlog</button>
+      </div>
+    </form>
+  </dialog>
+
   <div id="notice" class="notice" role="status" hidden></div>
 
   <dialog id="help" class="sheet help">

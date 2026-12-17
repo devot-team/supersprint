@@ -313,11 +313,14 @@ def run_of(row: dict, snap: dict, kind: str | None) -> dict:
 # --- actions ---------------------------------------------------------------------------------------
 
 def _context(a: screens.Action, snap: dict | None, target: dict | None, ready: list[str], refs: str,
-             ship: dict | None = None) -> screens.Context:
+             ship: dict | None = None, tracker: dict | None = None) -> screens.Context:
     """The context of an action: a board action on the chosen tickets, a ship on the tickets to ship
     (`ship`: {chosen, refs, squash, shown, running}, `running` the ship job running, as the board
-    shows it), or a run action on the newest run."""
+    shows it), one of the board page's own (a new ticket, a move: `tracker` is the project's, and
+    `target` the board's ticket), or a run action on the newest run."""
     ship = ship or {}
+    if a.screens == screens.PAGE:
+        return screens.Context("page", None, target, tracker=tracker)
     if a.id == "ship":
         return screens.Context("board", None, ship.get("running"), tuple(ship.get("chosen") or ()), ship.get("refs") or "",
                                squash=tuple(ship.get("squash") or ()), shown=tuple(ship.get("shown") or ()),
@@ -370,7 +373,7 @@ def board_action(a: screens.Action, c: screens.Context, enabled: bool) -> dict:
     """An action as the board offers it. One the page alone offers (ship) has `confirms` too: what
     its confirmation shows (`shown`) as a fingerprint, which the page sends back with it, so that it
     runs only when the server still shows the same."""
-    inputs = [dict(TICKETS_INPUT)] if a.id in ("start", "plan") else [dict(a.input)] if a.input else []
+    inputs = [dict(TICKETS_INPUT)] if a.id in ("start", "plan") else [dict(i) for i in a.inputs]
     return {"id": a.id, "label": _cap(a.label(c).strip()), "scope": "ticket" if a.on_ticket else "board",
             "enabled": enabled, "reason": None if enabled else a.why_not(c),
             "confirm": a.sentence(c) if a.confirm else None, "inputs": inputs,
@@ -404,6 +407,19 @@ def ticket_target(tid: str, needs_you: bool, rows: dict[str, dict], note: dict, 
     if not needs_you or (row is not None and row["status"] == "needs-human"):
         return row, None
     return {"id": tid, "ref": ref, "status": "needs-human", "why": note_why(note)}, {"mark-ready"}
+
+
+def move_target(t: dict, ref: str) -> dict:
+    """The target of a move between Backlog and Ready: the board's ticket, not a run's."""
+    return {"id": t["id"], "ref": ref, "column": t["column"]}
+
+
+def move_actions(t: dict, ref: str, tracker: dict | None) -> list[str]:
+    """The ids of the moves that apply to a board ticket: only a Backlog or Ready card moves."""
+    if t["column"] not in ("backlog", "ready"):
+        return []
+    c = screens.Context("page", None, move_target(t, ref), tracker=tracker)
+    return [a.id for a in screens.ACTIONS if a.screens == screens.PAGE and a.on_ticket and a.applies(c)]
 
 
 def with_question(target: dict | None, question: dict | None) -> dict | None:
@@ -523,6 +539,7 @@ def board(cards: list[dict] | None, notes: list[dict] | None, stack: dict | None
     of the newest run's tickets that need you (`gather`). `jobs` are the jobs that are not sprint runs
     (`runmodel.jobs`), oldest first: today, ships."""
     questions = questions or {}
+    tracker = project.get("tracker") if isinstance(project, dict) else None
     ships = [j for j in jobs or [] if j.get("kind") == "ship"]
     newest_ship = ships[-1] if ships else None
     cards = [c for c in cards or [] if c.get("id")]
@@ -673,6 +690,7 @@ def board(cards: list[dict] | None, notes: list[dict] | None, stack: dict | None
             t["actions"] = next(a["actions"] for a in attention if a["ticketId"] == tid)
         elif row:
             t["actions"] = ticket_actions(newest, *ticket_target(tid, False, rows, note, ref(tid)))
+        t["actions"] = t["actions"] + move_actions(t, ref(tid), tracker)
         handoff = note_handoff(note) if note else None
         if handoff:
             t["handoff"] = handoff
@@ -693,10 +711,10 @@ def board(cards: list[dict] | None, notes: list[dict] | None, stack: dict | None
     actions = []
     for a in screens.ACTIONS:
         if a.on_ticket:
-            c = screens.Context("run", newest, None)
+            c = _context(a, newest, None, [], "", tracker=tracker)
             actions.append(board_action(a, c, any(a.id in t["actions"] for t in tickets)))
         else:
-            c = _context(a, newest, None, ready, refs, ship)
+            c = _context(a, newest, None, ready, refs, ship, tracker)
             actions.append(board_action(a, c, a.applies(c)))
 
     # What the newest ship needs: unless a sprint run started after it, which is what the board is about now.
@@ -805,6 +823,20 @@ def action_context(b: dict, inputs: dict, snap: dict | None, action_id: str,
         got = b.get("ship") or {}
         ship = ship_context(b["tickets"], got.get("stacks") or [], got.get("squash") or [], b.get("jobs") or [], ref, asked)
         c = _context(action, snap, None, [], "", ship)
+    elif action.screens == screens.PAGE:
+        # The board page's own: a new ticket takes none; a move takes one ticket whose card lists it.
+        tracker = (b.get("project") or {}).get("tracker")
+        if not action.on_ticket:
+            if asked:
+                return "This action takes no tickets."
+            c = _context(action, snap, None, [], "", tracker=tracker)
+        else:
+            if len(asked) != 1:
+                return "Pick one ticket."
+            t = on_board[asked[0]]
+            if action_id not in t.get("actions", []):
+                return action.why_not(_context(action, snap, move_target(t, ref(t["id"])), [], "", tracker=tracker))
+            c = _context(action, snap, move_target(t, ref(t["id"])), [], "", tracker=tracker)
     elif action.screens == screens.BOARD:
         ready = [t["id"] for t in b["tickets"] if t["column"] == "ready"]
         not_ready = [t for t in asked if t not in ready]

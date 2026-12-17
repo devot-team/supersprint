@@ -81,10 +81,16 @@ names or, for a ticket built in an earlier run, the run its ship note names. `PO
 {action, tickets?, input?} names an action by its id; it runs only when the board just built offers
 it for those tickets (`boardmodel.action_context`), with ticket ids taken from that board, and the
 command runs through `screens.run_action`, as the screens' keys do. The page's confirmation is the
-only ask. `input` is refused except for an action with an `input` in the table: today only `answer`,
-which takes `{"answer": "<text>"}` (at most 2000 characters, not empty) and passes it to the command
-as `Context.given`. An action with an input runs only from the board: the screens and the TUI never
-offer it on a key.
+only ask. `input` is refused except for an action with `inputs` in the table, and then only the
+names it lists (`boardview.typed_values` checks each and its cap): `answer` takes `{"answer":
+"<text>"}` (at most 2000 characters, not empty), passed to the command as `Context.given`; `new-ticket`
+takes `{"title", "description", "labels"}`, passed as `Context.typed`. An action with inputs runs only
+from the board: the screens and the TUI never offer it on a key. The board page's own actions,
+`new-ticket` and the moves between Backlog and Ready (`move-to-ready`, `move-to-backlog`), are on the
+screen set `screens.PAGE`, which no screen is: they read `project.tracker` from `board --inputs`
+({kind, create, backlog}), and a move's target is the board's ticket, not a run's. Their keys on the
+page are `n`, `]` and `[`. `supersprint.py create` is the tracker's `create`; only the file tracker
+has it today, and the others give the reason the board shows on New ticket.
 
 A planner's question lives in the run folder. The planner answers `feasible: false` with a
 `question` and `options`; the runner records the label of the plan that asked as the ticket's

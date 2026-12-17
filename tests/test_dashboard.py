@@ -420,6 +420,25 @@ class BoardTest(Base):
         self.act(event["tab"], 404, action="publish", tickets=[])  # one confirmation: there is no second action
         self.assertEqual(len(self.calls), 1)
 
+    def test_act_takes_a_new_tickets_fields_and_a_move(self):
+        event, res = self.first_event("/events?view=board")
+        self.addCleanup(res.close)
+        tab = event["tab"]
+        answer = self.act(tab, action="new-ticket", tickets=[],
+                          input={"title": "Search runs", "description": "## Why\nFind one.", "labels": ["runs"]})
+        self.assertEqual(self.calls, [["create", "--title=Search runs", "--desc=## Why\nFind one.", "--label=runs"]])
+        self.assertTrue(answer["ok"])
+        ready = next(t["id"] for t in event["board"]["tickets"] if t["column"] == "ready")
+        self.act(tab, action="move-to-backlog", tickets=[ready])
+        self.assertEqual(self.calls[-1], ["move", ready, "backlog"])
+        for bad in ({"title": 5}, {"title": "x", "labels": [1]}, {"title": "x", "labels": "bug"}, {"": "x"},
+                    {"x" * 201: "y"}, {f"f{i}": "x" for i in range(9)}, {"title": {"nested": "x"}},
+                    {"title": "x", "labels": ["l"] * 51}):
+            with self.subTest(input=bad):
+                self.act(tab, 400, action="new-ticket", tickets=[], input=bad)
+        self.act(tab, 400, action="new-ticket", tickets=[], input={"title": "x", "owner": "me"})  # a name it does not take
+        self.assertEqual(len(self.calls), 2)
+
     def test_act_refuses_what_the_board_does_not_offer(self):
         event, res = self.first_event("/events?view=board")
         self.addCleanup(res.close)

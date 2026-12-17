@@ -354,6 +354,7 @@ To decrease the cost, decrease `review.lenses`, set `review.verify` to `false`, 
 | `repo` | from `origin` | The GitHub repository, `owner/name`. |
 | `base` | `origin/main` | The branch that new work starts from. |
 | `tracker` | Trello | The tracker type, its board and its columns (`ready`, `doing`, `review`, `done`). |
+| `tracker.columns.backlog` | `Backlog` (file tracker only) | The column the board's New ticket adds to, and `move <id> backlog` moves to. |
 | `checks` | from the Makefile or `package.json` | The commands that must pass, for example `make lint`. |
 | `setup` | from the lockfiles | The commands that prepare a new worktree. |
 | `exclusive` | lockfiles, migrations | Paths that two tickets must not change in the same batch. |

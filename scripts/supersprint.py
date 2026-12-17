@@ -68,7 +68,10 @@ Commands:
                                     tickets shipped and move them to review
     ship [ID ...] [--squash] --hold only build: the job waits with the exact push and PR commands
     ship --publish JOB [--detach]   publish a held job
-    move ID COLUMN_KEY              move a ticket to a configured column (ready, doing, review) or a named one
+    move ID COLUMN_KEY              move a ticket to a configured column (ready, doing, review, backlog) or a named one
+    create --title=T [--desc=D] [--label L]... [--blocker ID]...
+                                    add a ticket to the tracker's backlog column; prints {id, ref, column}
+                                    as one JSON line (the file tracker only, for now)
 """
 
 from __future__ import annotations
@@ -319,6 +322,18 @@ class Tracker:
     def move(self, ticket_id: str, column: str) -> str:
         raise NotImplementedError
 
+    def cannot_create(self) -> str | None:
+        """Why this tracker can't add a ticket (`create`), or None when it can."""
+        return f"The {self.label} tracker can't add tickets from the board yet."
+
+    def create(self, title: str, desc: str, labels: list[str], blockers: list[str], column: str) -> dict:
+        """Add a ticket to `column`: {id, ref, url}. `blockers` are ticket ids it waits on."""
+        raise NotImplementedError
+
+    @property
+    def label(self) -> str:
+        return {"trello": "Trello", "github": "GitHub", "jira": "Jira"}.get(self.kind, self.kind)
+
 
 class TrelloTracker(Tracker):
     kind = "trello"
@@ -529,6 +544,12 @@ class FileTracker(Tracker):
     """Tickets in a JSON file in the supersprint folder: for trying the loop out, and for teams without a board.
 
     `tickets.json` is a list of {id, name, status, desc?, labels?, blockers?, url?}.
+
+    `create` gives a new ticket the next id: `idPrefix` from the tracker config if set, else the
+    prefix of the file's last ticket (`BRD` of `BRD-12`), numbered one past the highest id with that
+    prefix; a file of plain numbers (or an empty one) gets plain numbers. Every write replaces the
+    file whole (a temporary file, then `os.replace`), so a reader never sees half of it; two writers
+    at once can still lose one's change.
     """
 
     kind = "file"
@@ -541,7 +562,7 @@ class FileTracker(Tracker):
     def load(self) -> list[dict]:
         if not self.path.is_file():
             raise RuntimeError(f"No tickets file at {self.path}")
-        return json.loads(self.path.read_text())
+        return json.loads(self.path.read_text(encoding="utf-8"))
 
     def columns(self):
         c = self.cfg
@@ -556,14 +577,46 @@ class FileTracker(Tracker):
         } for t in self.load()]
         return Board(cards)
 
+    def save(self, tickets: list[dict]) -> None:
+        tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(tickets, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp, self.path)
+
     def move(self, ticket_id, column):
         tickets = self.load()
         for t in tickets:
             if self.norm_id(str(t["id"])) == ticket_id:
                 t["status"] = column
-                self.path.write_text(json.dumps(tickets, indent=2) + "\n")
+                self.save(tickets)
                 return t["name"]
         raise RuntimeError(f"No ticket {ticket_id} in {self.path}")
+
+    def cannot_create(self):
+        return None
+
+    def next_id(self, tickets: list[dict]) -> str:
+        """The id a new ticket gets (see the class)."""
+        ids = [str(t.get("id", "")) for t in tickets]
+        prefix = str(self.cfg.get("idPrefix") or "").strip().rstrip("-")
+        if not prefix and ids and (m := re.fullmatch(r"([A-Za-z][A-Za-z0-9_]*)-\d+", ids[-1])):
+            prefix = m.group(1)
+        if prefix:
+            nums = [int(m.group(1)) for i in ids if (m := re.fullmatch(rf"{re.escape(prefix)}-(\d+)", i, re.I))]
+            return f"{prefix.upper()}-{max(nums, default=0) + 1}"
+        return str(max((int(i) for i in ids if i.isdigit()), default=0) + 1)
+
+    def create(self, title, desc, labels, blockers, column):
+        tickets = self.load() if self.path.is_file() else []
+        known = {self.norm_id(str(t.get("id", ""))) for t in tickets}
+        wanted = [self.norm_id(b) for b in blockers]
+        unknown = [b for b in wanted if b not in known]
+        if unknown:
+            raise RuntimeError("No such ticket to wait on: " + ", ".join(self.ref(b) for b in unknown))
+        tid = self.next_id(tickets)
+        tickets.append({"id": tid, "name": title, "status": column, "desc": desc, "labels": list(labels),
+                        "blockers": list(dict.fromkeys(wanted))})
+        self.save(tickets)
+        return {"id": tid, "ref": self.ref(tid), "url": ""}
 
 
 TRACKERS = {t.kind: t for t in (TrelloTracker, GitHubTracker, JiraTracker, FileTracker)}
@@ -1247,6 +1300,16 @@ def cmd_tickets(a) -> None:
         if not a.all:
             picked = [t for t in picked if t["status"] == "ready"]
     print(json.dumps(picked, indent=2))
+
+
+def backlog_column(p: Project) -> str | None:
+    """The column new tickets go to and `move ID backlog` moves to: `tracker.columns.backlog`, else
+    "Backlog" on the file tracker, else None (the other trackers have no such default)."""
+    tcfg = p.config["tracker"]
+    named = (tcfg.get("columns") or {}).get("backlog")
+    if named:
+        return named
+    return "Backlog" if tcfg.get("type") == "file" else None
 
 
 def stage_of(p: Project, list_name: str) -> str:
@@ -2276,8 +2339,19 @@ def board_inputs(p: Project) -> dict:
             "notes": notes[0] if isinstance(notes[0], list) else None,
             "stack": stack[0] if isinstance(stack[0], dict) else None,
             "project": {"name": cfg["name"] or p.repo_name, "repo": cfg["repo"], "base": cfg["base"],
-                        "sprint": sprint_of(p), "checks": list(cfg["checks"])},
+                        "sprint": sprint_of(p), "checks": list(cfg["checks"]), "tracker": tracker_info(p)},
             "errors": [e for _, e in (cards, notes, stack) if e]}
+
+
+def tracker_info(p: Project) -> dict:
+    """What the board knows of the tracker: {kind, create, backlog}. `create` is why it can't add a
+    ticket (None: it can), `backlog` the column new tickets go to (None: none is set)."""
+    kind = p.config["tracker"].get("type") or ""
+    try:
+        reason = tracker_for(p).cannot_create()
+    except SystemExit as e:
+        reason = str(e)
+    return {"kind": kind, "create": reason, "backlog": backlog_column(p)}
 
 
 def cmd_board(a) -> None:
@@ -2488,15 +2562,50 @@ def cmd_annotate(a) -> None:
 def move_ticket(p: Project, ticket_id: str, column: str) -> str:
     """Move a ticket to a configured column (ready, doing, review) or a named one; what it did."""
     t = tracker_for(p)
+    if column == "backlog":
+        target = backlog_column(p)
+        if not target:
+            raise SystemExit("Cannot move to the backlog: set tracker.columns.backlog in the config.")
+    else:
+        target = p.config["tracker"]["columns"].get(column, column)
     if (missing := t.missing_creds()):
         raise SystemExit(f"Cannot move: {missing}")
-    target = p.config["tracker"]["columns"].get(column, column)
     tid = t.norm_id(ticket_id)
     return f"{t.ref(tid)} {t.move(tid, target)} -> {target}"
 
 
 def cmd_move(a) -> None:
     print(move_ticket(require_project(a.config), a.id, a.column))
+
+
+MAX_TITLE = 200
+MAX_DESC = 20000
+MAX_LABELS = 20
+MAX_LABEL = 50
+
+
+def cmd_create(a) -> None:
+    """Add a ticket to the tracker's backlog column and print {id, ref, column} as one JSON line."""
+    p = require_project(a.config)
+    t = tracker_for(p)
+    if (reason := t.cannot_create()):
+        raise SystemExit(reason)
+    column = backlog_column(p)
+    if not column:
+        raise SystemExit("New tickets go to the backlog column: set tracker.columns.backlog in the config.")
+    if (missing := t.missing_creds()):
+        raise SystemExit(f"Cannot create: {missing}")
+    title = (a.title or "").strip()
+    if not title or len(title) > MAX_TITLE or "\n" in title or "\x00" in title:
+        raise SystemExit(f"A title is one line of 1 to {MAX_TITLE} characters.")
+    desc = a.desc or ""
+    if len(desc) > MAX_DESC or "\x00" in desc:
+        raise SystemExit(f"A description is text of at most {MAX_DESC} characters.")
+    labels = list(dict.fromkeys(x.strip() for x in a.label or [] if x.strip()))
+    if len(labels) > MAX_LABELS or any(len(x) > MAX_LABEL or "\n" in x or "\x00" in x for x in labels):
+        raise SystemExit(f"Labels are at most {MAX_LABELS}, each one line of at most {MAX_LABEL} characters.")
+    got = t.create(title, desc, labels, [b.strip() for b in a.blocker or [] if b.strip()], column)
+    print(json.dumps({"id": got["id"], "ref": got["ref"], "column": column}, ensure_ascii=False))
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -2573,6 +2682,10 @@ def main(argv: list[str] | None = None) -> None:
     x.add_argument("--date"); x.add_argument("--summary"); x.add_argument("--use"); x.add_argument("--status", choices=["new", "distilled"])
     x.set_defaults(fn=cmd_annotate)
     x = sub.add_parser("move"); x.add_argument("id"); x.add_argument("column"); x.set_defaults(fn=cmd_move)
+    x = sub.add_parser("create", help="add a ticket to the tracker's backlog column; prints {id, ref, column}")
+    x.add_argument("--title", required=True); x.add_argument("--desc", default="")
+    x.add_argument("--label", action="append", metavar="L"); x.add_argument("--blocker", action="append", metavar="ID")
+    x.set_defaults(fn=cmd_create)
     a = ap.parse_args(argv)
     if getattr(a, "hook", False) and a.max_chars is None:
         a.max_chars = 9000

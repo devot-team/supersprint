@@ -15,6 +15,11 @@
 //
 // Ship runs as a job: it builds the PR stacks of every ticket to ship, then opens their pull
 // requests. Its sheet shows the stack plan and the exact commands, and confirming once runs them.
+//
+// New ticket opens a form built from the action's inputs (title, description, labels); after the
+// sheet asks, they go to /act as its input, and the new ticket's drawer opens once the board has it.
+// A Backlog or Ready card moves to the other column from its drawer, from the buttons it shows on
+// hover, or with ] and [.
 
 'use strict'
 
@@ -41,7 +46,18 @@ const KEYS = {
   build: 'b',
   answer: 'a',
   ship: 'u',
+  'new-ticket': 'n',
+  'move-to-ready': ']',
+  'move-to-backlog': '[',
 }
+// The new ticket's fields, by input name: what each is called and how long it may be (as the server takes).
+const FIELDS = {
+  title: ['Title', 200],
+  description: ['Description (Markdown)', 20000],
+  labels: ['Labels, separated by commas', 0],
+}
+// The short words of a card's move buttons.
+const MOVE_WORDS = { 'move-to-ready': 'To Ready →', 'move-to-backlog': '← To Backlog' }
 const NAV = [
   ['j / ↓', 'Next card'],
   ['k / ↑', 'Previous card'],
@@ -65,6 +81,7 @@ let noticeTimer = null
 let busy = false // an action on its way: a `start` may take minutes
 let confirmed = null // what the confirmation sheet runs on OK
 let focusId = null // the card that has the keys
+let pendingOpen = null // { id, until }: a ticket just added, whose drawer opens once the board has it
 const selected = new Set() // ready tickets picked for start and plan
 const cards = new Map() // ticket id -> { node, json, column }
 const drawn = new Map() // region -> the JSON it was drawn from, to skip what did not change
@@ -163,10 +180,12 @@ function whyNot(action, ticketId) {
   return action.enabled ? null : action.reason || 'It cannot run now.'
 }
 
-// The sentence the sheet asks. With some ready tickets selected, start and plan name those.
+// The sentence the sheet asks: a ticket action's names its ticket; with some ready tickets
+// selected, start and plan name those.
 function sentence(action, tickets) {
   const text = action.confirm || `${action.label}?`
-  if (action.scope === 'ticket' || !takesTickets(action) || !tickets.length) return text
+  if (action.scope === 'ticket') return tickets.length === 1 ? text.split('the ticket').join(refOf(tickets[0])) : text
+  if (!takesTickets(action) || !tickets.length) return text
   const q = text.indexOf('?')
   const verb = String(action.label || action.id).split(' ')[0]
   return `${verb} ${tickets.map(refOf).join(' ')}?${q >= 0 ? text.slice(q + 1) : ''}`
@@ -180,7 +199,9 @@ function labelOf(action) {
 }
 
 function actionButton(action, ticketId) {
-  const button = el('button', 'act', labelOf(action))
+  // a ticket action's label names its ticket ("Move the ticket to Ready" → "Move #902 to Ready")
+  const label = ticketId ? String(labelOf(action)).split('the ticket').join(refOf(ticketId)) : labelOf(action)
+  const button = el('button', 'act', label)
   button.type = 'button'
   button.dataset.action = action.id
   if (ticketId) button.dataset.ticket = ticketId
@@ -189,7 +210,7 @@ function actionButton(action, ticketId) {
   if (why) {
     button.setAttribute('aria-disabled', 'true')
     button.title = why
-  } else if (key) button.title = `${action.label} (${key})`
+  } else if (key) button.title = `${label} (${key})`
   if (busy) button.setAttribute('aria-busy', 'true')
   return button
 }
@@ -199,8 +220,9 @@ function press(actionId, ticketId) {
   const action = actionById(actionId)
   const why = whyNot(action, ticketId)
   if (why) return toast({ text: why, tone: 'warning' })
-  if (textInput(action)) return focusReply(ticketId) // it needs the text first: the field has it
+  if (action.id === 'answer') return focusReply(ticketId) // it needs the text first: the field has it
   if (busy) return toast({ text: 'The last action is still running.', tone: 'warning' })
+  if (action.id === 'new-ticket') return openNewTicket(action)
   const tickets = ticketsFor(action, ticketId)
   // A question followed by a blank line and more (ship: the stack plan and its commands) shows the rest as is.
   const text = sentence(action, tickets)
@@ -229,7 +251,7 @@ function sendReply(ticketId, text) {
   if (!reply) return focusReply(ticketId, 'Type an answer first.')
   if (busy) return toast({ text: 'The last action is still running.', tone: 'warning' })
   const input = textInput(action)
-  ask(`“${reply}”\n\n${action.confirm || `${action.label}?`}`, 'Send', async () => {
+  ask(`“${reply}”\n\n${sentence(action, [ticketId])}`, 'Send', async () => {
     replies.delete(ticketId) // before the redraw the answer brings, so a field still on offer starts empty
     const answer = await act(action, [ticketId], { [input ? input.name : 'answer']: reply })
     if (!(answer && answer.ok)) {
@@ -248,6 +270,72 @@ function focusReply(ticketId, hint) {
   field.focus()
   field.scrollIntoView({ block: 'nearest' })
   if (hint) toast({ text: hint, tone: 'warning' })
+}
+
+// --- a new ticket ---------------------------------------------------------------------------------
+
+function fieldNode(input) {
+  const [name, cap] = FIELDS[input.name] || [input.name, 0]
+  const label = el('label', '', name)
+  const field = el(input.kind === 'markdown' ? 'textarea' : 'input')
+  if (field.tagName === 'INPUT') field.type = 'text'
+  field.name = input.name
+  field.dataset.kind = input.kind
+  field.autocomplete = 'off'
+  if (input.placeholder) field.placeholder = input.placeholder
+  if (input.required) field.required = true
+  if (cap) field.maxLength = cap
+  return add(label, field)
+}
+
+// The form, its fields built from the action's inputs; what was typed stays until it is added.
+function openNewTicket(action) {
+  const box = $('new-ticket-fields')
+  if (changed('new-ticket-fields', list(action.inputs))) box.replaceChildren(...list(action.inputs).map(fieldNode))
+  $('new-ticket').returnValue = ''
+  $('new-ticket').showModal()
+  const first = box.querySelector('input, textarea')
+  if (first) first.focus()
+}
+
+function typedValues() {
+  const out = {}
+  for (const f of $('new-ticket-fields').querySelectorAll('input, textarea')) {
+    out[f.name] = f.dataset.kind === 'labels' ? f.value.split(',').map(x => x.trim()).filter(Boolean) : f.value.trim()
+  }
+  return out
+}
+
+// Cancel is a plain button, so Enter in a field submits the form (and its required title is checked).
+$('new-ticket-cancel').addEventListener('click', () => $('new-ticket').close('cancel'))
+
+$('new-ticket').addEventListener('close', () => {
+  const action = actionById('new-ticket')
+  if ($('new-ticket').returnValue !== 'ok' || !action) return restoreFocus()
+  const typed = typedValues()
+  if (!typed.title) return toast({ text: 'Type a title first.', tone: 'warning' })
+  const text = String(action.confirm || `${action.label}?`).split('“the ticket”').join(`“${typed.title}”`)
+  ask(text, 'Add', async () => {
+    const answer = await act(action, [], typed)
+    if (answer && answer.ok) {
+      for (const f of $('new-ticket-fields').querySelectorAll('input, textarea')) f.value = ''
+      if (answer.created && typeof answer.created.id === 'string') {
+        pendingOpen = { id: answer.created.id, until: Date.now() + 60000 }
+        openPending()
+      }
+    } else if (!busy) openNewTicket(action) // refused: the form is back with what was typed, to fix
+  })
+})
+
+// The drawer of the ticket just added, once the board has it (the tracker is read again after a create).
+function openPending() {
+  if (!pendingOpen) return
+  if (Date.now() > pendingOpen.until) pendingOpen = null
+  else if (ticketById(pendingOpen.id)) {
+    const id = pendingOpen.id
+    pendingOpen = null
+    openTicket(id)
+  }
 }
 
 $('confirm').addEventListener('close', () => {
@@ -511,6 +599,15 @@ function cardContent(node, t, shipped) {
   }
   const waits = list(t.blockedBy).filter(b => !shipped.has(b))
   if (waits.length) kids.push(el('div', 'after', `after ${waits.map(refOf).join(', ')}`))
+  const moves = list(t.actions).filter(id => MOVE_WORDS[id]).map(actionById).filter(Boolean)
+  if (moves.length) {
+    kids.push(add(el('div', 'moves'), ...moves.map(a => {
+      const button = actionButton(a, t.id)
+      button.setAttribute('aria-label', button.textContent)
+      button.textContent = MOVE_WORDS[a.id]
+      return button
+    })))
+  }
   node.replaceChildren(...kids)
 }
 
@@ -888,6 +985,7 @@ function apply(data, force = false) {
   if (notice && notice !== lastNotice) toast(data.notice)
   lastNotice = notice
   drawAll()
+  openPending()
 }
 
 function drawAll() {
@@ -1086,7 +1184,7 @@ document.addEventListener('keydown', e => {
   if (!action) return
   e.preventDefault()
   let target = card ? card.dataset.id : ticketOf(shownLoc) || focusId
-  if (textInput(action)) {
+  if (id === 'answer') {
     // the key goes to a question's field: the focused card's, else the first question on offer
     const asks = list(board.attention).filter(a => a.ticketId && list(a.actions).includes(id))
     if (!asks.some(a => a.ticketId === target)) target = asks.length ? asks[0].ticketId : target

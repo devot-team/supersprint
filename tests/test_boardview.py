@@ -316,6 +316,54 @@ class ActTest(Base):
                 self.assertIn(says, answer["notice"]["text"])
         self.assertEqual(self.calls, [])
 
+    def test_a_new_ticket_runs_create_with_what_was_typed(self):
+        s = self.session("idle")
+        self.answer = (0, '{"id": "904", "ref": "#904", "column": "Backlog"}\n', "")
+        code, answer = s.act("new-ticket", [], {"title": "  -Fix the crash ", "description": "## Why\nIt crashes.",
+                                                "labels": ["bug", " ui ", "", "bug"]})
+        self.assertEqual((code, answer["ok"]), (200, True))
+        self.assertEqual(self.calls, [["create", "--title=-Fix the crash", "--desc=## Why\nIt crashes.", "--label=bug", "--label=ui"]])
+        self.assertEqual(answer["notice"]["text"], "Added #904 to the Backlog")
+        self.assertEqual(answer["created"], {"id": "904", "ref": "#904"})
+        self.calls.clear()
+        code, answer = s.act("new-ticket", [], {"title": "Only a title"})
+        self.assertEqual(self.calls, [["create", "--title=Only a title", "--desc="]])
+
+    def test_a_new_ticket_that_is_not_right_runs_nothing(self):
+        s = self.session("idle")
+        for given, says in ((None, "Type a title first."), ({"title": "  "}, "Type a title first."),
+                            ({"title": "x" * 201}, "at most 200"), ({"title": "a\nb"}, "on one line"),
+                            ({"title": "x", "description": "d" * 20001}, "at most 20000"),
+                            ({"title": "x", "labels": "bug"}, "Labels are"), ({"title": "x", "labels": ["l"] * 21}, "Labels are"),
+                            ({"title": "x", "labels": ["l" * 51]}, "Labels are"),
+                            ({"title": "x", "owner": "me"}, "This action takes only a title, a description, labels.")):
+            with self.subTest(given=given):
+                code, answer = s.act("new-ticket", [], given)
+                self.assertEqual(code, 400)
+                self.assertIn(says, answer["notice"]["text"])
+        self.assertEqual(s.act("new-ticket", ["900"], {"title": "x"})[0], 409)
+        self.assertEqual(self.calls, [])
+
+    def test_a_new_ticket_is_refused_where_the_tracker_can_t_add_one(self):
+        s = self.session("idle")
+        self.data["project"] = {**self.data["project"], "tracker": {"kind": "trello", "backlog": None,
+                                                                    "create": "The Trello tracker can't add tickets from the board yet."}}
+        self.feed.stale()
+        code, answer = s.act("new-ticket", [], {"title": "x"})
+        self.assertEqual((code, answer["notice"]["text"]), (409, "The Trello tracker can't add tickets from the board yet."))
+        self.assertEqual(self.calls, [])
+
+    def test_a_move_runs_move_between_backlog_and_ready(self):
+        s = self.session("idle")
+        self.answer = (0, "#902 Archive old runs -> Sprint Backlog\n", "")
+        code, answer = s.act("move-to-ready", ["902"])
+        self.assertEqual((code, answer["ok"], answer["notice"]["text"]), (200, True, "Moved #902 to Ready"))
+        self.assertEqual(s.act("move-to-backlog", ["900"])[0], 200)
+        self.assertEqual(self.calls, [["move", "902", "ready"], ["move", "900", "backlog"]])
+        self.assertEqual(s.act("move-to-ready", ["900"])[0], 409)  # it is ready already
+        self.assertEqual(s.act("move-to-backlog", ["900"], {"title": "x"})[0], 400)
+        self.assertEqual(len(self.calls), 2)
+
     def test_an_answer_is_refused_where_there_is_no_open_question(self):
         s = self.session("question-answered")  # an answer is on its way to the live runner
         self.assertEqual(s.act("answer", ["828"], {"answer": "again"})[0], 409)
