@@ -28,7 +28,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.stdin = io.StringIO("")
 import boardmodel  # noqa: E402
 import runcase  # noqa: E402
+import runmodel  # noqa: E402
 import screens  # noqa: E402
+import stacking  # noqa: E402
 from runcase import board_case, ms  # noqa: E402
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "supersprint.py"
@@ -57,9 +59,10 @@ class Base(unittest.TestCase):
             now, alive = ms(case["run"]["now"]), case["run"]["pidAlive"]
         else:
             runs_dir, now, alive = root / ".supersprint" / "runs", ms(case["now"]), False
+        jobs_alive = runcase.write_jobs(runs_dir, case.get("jobs") or [])
         snaps, checks, details, questions = boardmodel.gather(runs_dir, now, alive=lambda pid: alive, git=runcase.fake_git)
         return boardmodel.board(case["cards"], case["notes"], case["stack"], snaps, checks, details, case["project"], now,
-                                questions=questions)
+                                questions=questions, jobs=runmodel.jobs(runs_dir, jobs_alive))
 
     def board(self, name: str, **changes) -> dict:
         return self.build(board_case(name), name, **changes)
@@ -148,7 +151,7 @@ class ColumnTest(Base):
     def test_a_part_that_could_not_be_read_leaves_the_rest(self):
         b = self.board("mid-build", cards=None, notes=None, stack=None)
         self.assertEqual(self.columns(b), {"running": ["824", "827"], "ready": ["826"]})
-        self.assertEqual(b["ship"], {"canShip": False, "stacks": []})
+        self.assertEqual(b["ship"], {"canShip": False, "stacks": [], "squash": []})
 
 
 class AttentionTest(Base):
@@ -350,8 +353,108 @@ class ShipTest(Base):
         self.assertEqual((lines["825"], lines["824"], lines["830"]), ("Stack 1 of 2 · on main", "Stack 2 of 2 · on #825", "PR #12 · merged"))
         self.assertEqual(b["ship"], {"canShip": True, "stacks": [{"id": "stack-1", "base": "main", "tickets": [
             {"id": "825", "branch": "feat/825", "commit": "c825aaa", "below": None},
-            {"id": "824", "branch": "feat/824", "commit": "c824bbb", "below": "825"}]}]})
+            {"id": "824", "branch": "feat/824", "commit": "c824bbb", "below": "825"}],
+            "commands": board_case("ready-to-ship")["stack"]["stacks"][0]["preview"]}], "squash": []})
         self.assertEqual(self.ticket(b, "824")["handoff"]["prChanges"], ["Runs list reads only the headers.", "Archived runs skip the payload."])
+
+    JOB = "ship-20261027-114830"
+
+    def running(self, **job):
+        """The shipping case with its job still building, its process alive."""
+        jobs = copy.deepcopy(board_case("shipping")["jobs"])
+        jobs[0]["job"].update({"phase": "build", "stacks": [], "steps": [], **job})
+        jobs[0]["pidAlive"] = True
+        return jobs
+
+    def test_ship_builds_the_tickets_to_ship_in_stack_order_and_says_what_it_squashes(self):
+        case = board_case("ready-to-ship")
+        stack = {**case["stack"], "squash": [{"ref": "#824", "id": "824", "worktree": "/w/824", "commits": 2}]}
+        b = self.build(case, stack=stack)
+        ship = self.action(b, "ship")
+        self.assertEqual((ship["label"], ship["enabled"], ship["scope"], ship["inputs"]), ("Ship", True, "board", []))
+        commands = case["stack"]["stacks"][0]["preview"]
+        self.assertEqual(ship["confirm"], "Ship #825 #824? This builds their PR stacks, then runs the push and PR commands "
+                                          "below; the build fills in each commit and the remote tip it read. #824 is "
+                                          "squashed into one commit.\n\nStack 1 on main: #825, then #824\n\n" + "\n".join(commands))
+        self.assertEqual(b["ship"]["stacks"][0]["commands"], commands)
+        self.assertEqual(b["ship"]["squash"], ["824"])
+        action, c = boardmodel.action_context(b, {"cards": case["cards"], "notes": case["notes"]}, None, "ship", [])
+        confirmed = stacking.digest(commands)  # the one stack's commands, as shown: what the job's build must match
+        self.assertEqual(action.argv(c), ["ship", "825", "824", "--squash", "--confirmed", confirmed, "--detach"])
+        self.assertEqual(ship["confirms"], stacking.digest(c.shown))  # what the sheet showed, which the page sends back
+        self.assertEqual(boardmodel.action_context(b, {"cards": case["cards"]}, None, "ship", ["900"]), "#900 is not ready to ship.")
+        self.assertEqual({k: self.action(self.board("idle"), "ship")[k] for k in ("enabled", "reason")},
+                         {"enabled": False, "reason": "Nothing is ready to ship."})
+
+    def test_ship_runs_only_when_its_confirmation_can_show_the_commands(self):
+        case = board_case("ready-to-ship")
+        stack = copy.deepcopy(case["stack"])
+        del stack["stacks"][0]["preview"]
+        why = "The stack plan's commands for these tickets could not be read, so there is nothing to confirm."
+        for b in (self.build(case, stack=stack), self.build(case, stack=None)):
+            ship = self.action(b, "ship")
+            self.assertEqual((ship["enabled"], ship["reason"]), (False, why))
+        b = self.build(case)  # a subset re-plans its stacks: the plan's commands are not what it would run
+        self.assertEqual(boardmodel.action_context(b, {"cards": case["cards"], "notes": case["notes"]}, None, "ship", ["825"]), why)
+
+    def test_a_ship_the_skill_holds_waits_and_the_board_asks_nothing(self):
+        b = self.board("shipping")
+        self.assertEqual((b["glance"]["state"], b["glance"]["headline"], b["glance"]["jobId"]),
+                         ("waiting", "Ship built · the ship skill confirms the push", self.JOB))
+        self.assertEqual(b["attention"], [])
+        self.assertNotIn("publish", [a["id"] for a in b["actions"]])
+        job = next(j for j in b["jobs"] if j["kind"] == "ship")
+        self.assertEqual((job["title"], job["needsYou"], job["phases"]),
+                         ("Ship · 2 tickets", 0, [{"name": "Build", "done": 2, "total": 2},
+                                                  {"name": "Push and PRs", "done": 0, "total": 2}]))
+
+    def test_a_ship_that_published_part_says_what_its_build_found(self):
+        jobs = copy.deepcopy(board_case("shipping")["jobs"])
+        jobs[0]["job"].update(phase="finished", outcome="partial", finished="2026-10-27T11:50:00",
+                              published={"825": "https://github.com/acme/app/pull/41"},
+                              failed=[{"stack": 1, "id": "824", "cmd": "git", "error": "! [rejected] (stale info)"}])
+        [item] = self.board("shipping", jobs=jobs)["attention"]
+        self.assertEqual((item["kind"], item["title"], item["actions"]), ("ship-failed", "Ship published 1 of 2 PRs", []))
+        self.assertIn("#824: ! [rejected] (stale info)", item["detail"])
+        self.assertIn("#824 combine finding: runs.ts:30", item["detail"])
+        self.assertIn("#824 is high risk: it needs a careful review", item["detail"])
+        jobs[0]["job"]["stacks"][0]["tickets"][1]["resolved"] = "moved onto #825 during the sprint, and an agent combined the two"
+        lines = self.board("shipping", jobs=jobs)["attention"][0]["detail"].splitlines()
+        self.assertIn("#824: an agent moved onto #825 during the sprint, and an agent combined the two", lines)
+        self.assertFalse(any(line.startswith("#824: an agent m") and len(line) < 20 for line in lines))
+
+    def test_a_running_ship_is_in_the_strip_and_no_second_one_starts(self):
+        b = self.board("shipping", jobs=self.running(ids=["825"]))
+        self.assertEqual((b["glance"]["state"], b["glance"]["headline"]), ("running", "Shipping · building the PR stacks of 1 ticket"))
+        ship = self.action(b, "ship")
+        self.assertEqual((ship["enabled"], ship["reason"]), (False, "A ship is already running."))
+        self.assertEqual(b["attention"], [])
+        b = self.board("shipping", jobs=self.running(phase="publish", stacks=board_case("shipping")["jobs"][0]["job"]["stacks"],
+                                                     published={"825": "https://github.com/acme/app/pull/41"}))
+        self.assertEqual(b["glance"]["headline"], "Shipping · publishing 2 PRs")
+        self.assertEqual(b["glance"]["progress"], {"done": 3, "total": 4})
+
+    def test_a_ship_whose_process_died_says_so_and_a_newer_run_takes_the_glance(self):
+        jobs = self.running()
+        jobs[0]["pidAlive"] = False
+        b = self.board("shipping", jobs=jobs)
+        self.assertEqual(b["attention"][0]["title"], "The ship stopped")
+        self.assertTrue(self.action(b, "ship")["enabled"])
+        self.assertEqual(b["glance"]["state"], "finished")  # the sprint run's glance again
+        jobs = self.running()
+        jobs[0]["job"]["created"] = "2026-10-27T11:00:00"  # before the sprint run started
+        b = self.board("mid-build", jobs=jobs)
+        self.assertEqual(b["glance"]["jobId"], runcase.RUN_ID)
+        self.assertIn("ship-20261027-114830", [j["id"] for j in b["jobs"]])
+
+    def test_a_published_ship_is_in_the_history(self):
+        jobs = copy.deepcopy(board_case("shipping")["jobs"])
+        jobs[0]["job"].update(phase="finished", outcome="shipped", finished="2026-10-27T11:50:00",
+                              published={"825": "https://github.com/acme/app/pull/41", "824": "https://github.com/acme/app/pull/42"})
+        b = self.board("shipping", jobs=jobs)
+        self.assertEqual(b["attention"], [])
+        self.assertEqual({k: b["history"][0][k] for k in ("id", "kind", "outcome", "title", "prs")},
+                         {"id": self.JOB, "kind": "ship", "outcome": "shipped", "title": "Ship · 2 tickets", "prs": 2})
 
 
 class ActionTest(Base):
@@ -361,7 +464,7 @@ class ActionTest(Base):
         self.assertEqual({a["id"]: a["scope"] for a in b["actions"]},
                          {"stop-run": "board", "stop-ticket": "ticket", "resume": "board", "build": "board",
                           "retry-handoff": "ticket", "mark-ready": "ticket", "answer": "ticket", "start": "board",
-                          "plan": "board"})
+                          "plan": "board", "ship": "board"})
 
     def test_a_disabled_action_says_why_and_an_enabled_one_asks_in_a_sentence(self):
         b = self.board("idle")
@@ -490,8 +593,17 @@ class CommandTest(Base):
         self.assertEqual((t["column"], t["statusLine"], t["handoff"]),
                          ("to-ship", "Stack 1 of 1 · on main",
                           {"commitMessage": "feat: filter the runs list", "prTitle": "Filter runs", "prChanges": ["A filter box."]}))
-        self.assertEqual(b["ship"]["stacks"], [{"id": "stack-1", "base": "main",
-                                                "tickets": [{"id": "825", "branch": "feat/825", "commit": None, "below": None}]}])
+        [stack] = b["ship"]["stacks"]
+        commands = stack.pop("commands")
+        self.assertEqual(stack, {"id": "stack-1", "base": "main",
+                                 "tickets": [{"id": "825", "branch": "feat/825", "commit": None, "below": None}]})
+        # `stack plan` gives the commands its build will run, with what the build fills in left open
+        self.assertEqual(len(commands), 3)
+        self.assertTrue(commands[0].endswith("=refs/heads/feat/825:<origin's tip at build> origin <built commit>:refs/heads/feat/825"),
+                        commands[0])
+        self.assertTrue(commands[2].startswith("gh pr create -R "), commands[2])
+        self.assertTrue(self.action(b, "ship")["enabled"])
+        self.assertIn("Stack 1 on main: #825\n\n" + "\n".join(commands), self.action(b, "ship")["confirm"])
         self.assertEqual(b["glance"]["headline"], "Run finished · 1 ready to ship")
 
     def test_board_inputs_prints_what_the_board_reads_besides_the_runs(self):

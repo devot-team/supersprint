@@ -1,0 +1,574 @@
+{
+  "shape": "board-1",
+  "nowMs": 1793101800000,
+  "project": {
+    "name": "acme-app",
+    "repo": "acme/app",
+    "base": "origin/main",
+    "sprint": {
+      "name": "Sprint 4",
+      "start": "2026-10-26",
+      "end": "2026-11-06",
+      "goal": "Runs load fast enough to browse a year of them."
+    },
+    "checks": [
+      "python3 -m unittest discover -s tests"
+    ]
+  },
+  "glance": {
+    "state": "waiting",
+    "headline": "Ship built · the ship skill confirms the push",
+    "progress": {
+      "done": 2,
+      "total": 4
+    },
+    "needsYou": 0,
+    "etaMs": null,
+    "jobId": "ship-20261027-114830"
+  },
+  "tickets": [
+    {
+      "id": "826",
+      "title": "Export runs",
+      "labels": [],
+      "blockedBy": [],
+      "risk": "normal",
+      "description": "",
+      "column": "ready",
+      "statusLine": "Deferred · overlaps #824 on runs.ts",
+      "actions": [],
+      "attention": null,
+      "run": {
+        "jobId": "20261027-113232",
+        "phase": "done",
+        "stage": "done",
+        "pipeline": {
+          "plan": "todo",
+          "build": "todo",
+          "review": "todo",
+          "handoff": "todo"
+        },
+        "rounds": 0,
+        "startedMs": null,
+        "agents": [],
+        "steps": [],
+        "diff": null
+      },
+      "findings": [],
+      "pr": null
+    },
+    {
+      "id": "827",
+      "title": "Archive runs",
+      "labels": [],
+      "blockedBy": [
+        "824"
+      ],
+      "risk": "normal",
+      "description": "",
+      "column": "ready",
+      "statusLine": "Deferred · overlaps #824 on runs.ts",
+      "actions": [],
+      "attention": null,
+      "run": {
+        "jobId": "20261027-113232",
+        "phase": "done",
+        "stage": "done",
+        "pipeline": {
+          "plan": "todo",
+          "build": "todo",
+          "review": "todo",
+          "handoff": "todo"
+        },
+        "rounds": 0,
+        "startedMs": 1793100820000,
+        "agents": [],
+        "steps": [
+          {
+            "name": "waited",
+            "state": "done",
+            "startMs": 1793100820000,
+            "endMs": 1793101680000,
+            "note": "#824"
+          }
+        ],
+        "diff": null
+      },
+      "findings": [],
+      "pr": null
+    },
+    {
+      "id": "900",
+      "title": "Show run sizes",
+      "labels": [],
+      "blockedBy": [],
+      "risk": "normal",
+      "description": "",
+      "column": "ready",
+      "statusLine": "",
+      "actions": [],
+      "attention": null,
+      "run": null,
+      "findings": [],
+      "pr": null
+    },
+    {
+      "id": "824",
+      "title": "Show runs without reading their payload",
+      "labels": [
+        "api"
+      ],
+      "blockedBy": [],
+      "risk": "high",
+      "description": "",
+      "column": "to-ship",
+      "statusLine": "Stack 2 of 2 · on #825",
+      "actions": [],
+      "attention": null,
+      "run": {
+        "jobId": "20261027-113232",
+        "phase": "done",
+        "stage": "done",
+        "pipeline": {
+          "plan": "done",
+          "build": "done",
+          "review": "done",
+          "handoff": "done"
+        },
+        "rounds": 1,
+        "startedMs": 1793100752000,
+        "agents": [],
+        "steps": [
+          {
+            "name": "plan",
+            "state": "done",
+            "startMs": 1793100752000,
+            "endMs": 1793100820000,
+            "result": "3 files"
+          },
+          {
+            "name": "implement",
+            "state": "done",
+            "startMs": 1793100821000,
+            "endMs": 1793101080000
+          },
+          {
+            "name": "review",
+            "state": "done",
+            "startMs": 1793101198000,
+            "endMs": 1793101230000,
+            "marks": {
+              "done": 3,
+              "total": 3
+            },
+            "result": "1 major, 1 minor"
+          },
+          {
+            "name": "fix 1",
+            "state": "done",
+            "startMs": 1793101260000,
+            "endMs": 1793101380000
+          },
+          {
+            "name": "review 2",
+            "state": "done",
+            "startMs": 1793101390000,
+            "endMs": 1793101500000,
+            "marks": {
+              "done": 1,
+              "total": 1
+            },
+            "result": "no findings"
+          },
+          {
+            "name": "handoff",
+            "state": "done",
+            "startMs": 1793101510000,
+            "endMs": 1793101620000
+          }
+        ],
+        "diff": null
+      },
+      "findings": [],
+      "pr": null,
+      "handoff": {
+        "commitMessage": "feat: show runs without reading their payload",
+        "prTitle": "Show runs without their payload",
+        "prChanges": [
+          "Runs list reads only the headers.",
+          "Archived runs skip the payload."
+        ]
+      }
+    },
+    {
+      "id": "825",
+      "title": "Filter runs",
+      "labels": [],
+      "blockedBy": [],
+      "risk": "normal",
+      "description": "",
+      "column": "to-ship",
+      "statusLine": "Stack 1 of 2 · on main",
+      "actions": [],
+      "attention": null,
+      "run": {
+        "jobId": "20261027-113232",
+        "phase": "done",
+        "stage": "done",
+        "pipeline": {
+          "plan": "done",
+          "build": "done",
+          "review": "done",
+          "handoff": "done"
+        },
+        "rounds": 0,
+        "startedMs": 1793100821000,
+        "agents": [],
+        "steps": [
+          {
+            "name": "implement",
+            "state": "done",
+            "startMs": 1793100821000,
+            "endMs": 1793100960000
+          }
+        ],
+        "diff": null
+      },
+      "findings": [],
+      "pr": null,
+      "handoff": {
+        "commitMessage": "feat: filter the runs list",
+        "prTitle": "Filter runs",
+        "prChanges": [
+          "A filter box above the runs list."
+        ]
+      }
+    },
+    {
+      "id": "829",
+      "title": "Cache run headers",
+      "labels": [],
+      "blockedBy": [],
+      "risk": "normal",
+      "description": "",
+      "column": "shipped",
+      "statusLine": "PR #13 · merged",
+      "actions": [],
+      "attention": null,
+      "run": null,
+      "findings": [],
+      "pr": {
+        "number": 13,
+        "title": "Cache run headers",
+        "state": "merged",
+        "branch": "feat/829"
+      }
+    },
+    {
+      "id": "830",
+      "title": "Paginate the runs list",
+      "labels": [],
+      "blockedBy": [],
+      "risk": "normal",
+      "description": "",
+      "column": "shipped",
+      "statusLine": "PR #12 · merged",
+      "actions": [],
+      "attention": null,
+      "run": null,
+      "findings": [],
+      "pr": {
+        "number": 12,
+        "title": "Paginate the runs list",
+        "state": "merged",
+        "branch": "feat/830"
+      },
+      "handoff": {
+        "commitMessage": "feat: paginate the runs list",
+        "prTitle": "Paginate the runs list",
+        "prChanges": [
+          "Runs load 50 at a time."
+        ]
+      }
+    }
+  ],
+  "attention": [],
+  "jobs": [
+    {
+      "id": "ship-20261027-114830",
+      "kind": "ship",
+      "title": "Ship · 2 tickets",
+      "state": "waiting",
+      "startedMs": 1793101710000,
+      "finishedMs": null,
+      "progress": {
+        "done": 2,
+        "total": 4
+      },
+      "needsYou": 0,
+      "ticketIds": [
+        "825",
+        "824"
+      ],
+      "phases": [
+        {
+          "name": "Build",
+          "done": 2,
+          "total": 2
+        },
+        {
+          "name": "Push and PRs",
+          "done": 0,
+          "total": 2
+        }
+      ],
+      "usage": {
+        "tokens": null,
+        "costUsd": null
+      },
+      "log": [
+        "2026-10-27T11:48:30 ship ship-20261027-114830: every ready ticket",
+        "2026-10-27T11:48:30 building the PR stacks",
+        "2026-10-27T11:49:30 built: confirm the push to publish"
+      ],
+      "output": null,
+      "commands": [
+        [
+          "git -C /w/825 push --force-with-lease=refs/heads/feat/825: origin c825ccc:refs/heads/feat/825",
+          "git -C /w/825 branch --set-upstream-to=origin/feat/825 feat/825",
+          "gh pr create -R acme/app --head feat/825 --base main --title 'Filter runs' --body-file /s/plans/825.pr.md",
+          "git -C /w/824 push --force-with-lease=refs/heads/feat/824: origin c824ddd:refs/heads/feat/824",
+          "git -C /w/824 branch --set-upstream-to=origin/feat/824 feat/824",
+          "gh pr create -R acme/app --head feat/824 --base feat/825 --title 'Show runs without their payload' --body-file /s/plans/824.pr.md"
+        ]
+      ]
+    },
+    {
+      "id": "20261027-113232",
+      "kind": "sprint",
+      "title": "Sprint run · 4 tickets",
+      "state": "finished",
+      "startedMs": 1793100752000,
+      "finishedMs": 1793101680000,
+      "progress": {
+        "done": 8,
+        "total": 8
+      },
+      "needsYou": 0,
+      "ticketIds": [
+        "824",
+        "825",
+        "826",
+        "827"
+      ],
+      "phases": [
+        {
+          "name": "Plan",
+          "done": 4,
+          "total": 4
+        },
+        {
+          "name": "Build",
+          "done": 2,
+          "total": 2
+        },
+        {
+          "name": "Review",
+          "done": 2,
+          "total": 2
+        },
+        {
+          "name": "Handoff",
+          "done": 2,
+          "total": 2
+        }
+      ],
+      "usage": {
+        "tokens": 0,
+        "costUsd": null
+      },
+      "log": [
+        "11:39:58 #824 review-spec (codex)",
+        "11:39:58 #824 review-correctness (codex)",
+        "11:47:00 #824 ready",
+        "11:48:00 run 20261027-113232 finished"
+      ],
+      "output": {
+        "ready": [
+          "824",
+          "825"
+        ],
+        "needsYou": [],
+        "deferred": [
+          "826",
+          "827"
+        ]
+      }
+    }
+  ],
+  "ship": {
+    "canShip": true,
+    "stacks": [
+      {
+        "id": "stack-1",
+        "base": "main",
+        "tickets": [
+          {
+            "id": "825",
+            "branch": "feat/825",
+            "commit": "c825aaa",
+            "below": null
+          },
+          {
+            "id": "824",
+            "branch": "feat/824",
+            "commit": "c824bbb",
+            "below": "825"
+          }
+        ],
+        "commands": [
+          "git -C /w/825 push --force-with-lease=refs/heads/feat/825:<origin's tip at build> origin <built commit>:refs/heads/feat/825",
+          "git -C /w/825 branch --set-upstream-to=origin/feat/825 feat/825",
+          "gh pr create -R acme/app --head feat/825 --base main --title 'Filter runs' --body-file /s/plans/825.pr.md",
+          "git -C /w/824 push --force-with-lease=refs/heads/feat/824:<origin's tip at build> origin <built commit>:refs/heads/feat/824",
+          "git -C /w/824 branch --set-upstream-to=origin/feat/824 feat/824",
+          "gh pr create -R acme/app --head feat/824 --base feat/825 --title 'Show runs without their payload' --body-file /s/plans/824.pr.md"
+        ]
+      }
+    ],
+    "squash": []
+  },
+  "drafts": [],
+  "actions": [
+    {
+      "id": "stop-run",
+      "label": "Stop the run",
+      "scope": "board",
+      "enabled": false,
+      "reason": "Nothing is running.",
+      "confirm": "Stop the run? Agents stop now; every ticket can be resumed later.",
+      "inputs": []
+    },
+    {
+      "id": "stop-ticket",
+      "label": "Stop the ticket",
+      "scope": "ticket",
+      "enabled": false,
+      "reason": "Only a ticket of a live run can be stopped.",
+      "confirm": "Stop the ticket? Its agents stop now; it can be resumed later.",
+      "inputs": []
+    },
+    {
+      "id": "resume",
+      "label": "Resume",
+      "scope": "board",
+      "enabled": false,
+      "reason": "Only a stopped run can be resumed.",
+      "confirm": "Resume 20261027-113232? Its unfinished tickets carry on where they stopped.",
+      "inputs": []
+    },
+    {
+      "id": "build",
+      "label": "Build the plans",
+      "scope": "board",
+      "enabled": false,
+      "reason": "Only a finished plan-only run can be built.",
+      "confirm": "Build the plans of 20261027-113232? Each planned ticket goes on to be built and reviewed.",
+      "inputs": []
+    },
+    {
+      "id": "retry-handoff",
+      "label": "Retry handoff the ticket",
+      "scope": "ticket",
+      "enabled": false,
+      "reason": "Only a failed handoff of a run that is over can be retried.",
+      "confirm": "Retry the handoff of the ticket? Only its handoff runs again.",
+      "inputs": []
+    },
+    {
+      "id": "mark-ready",
+      "label": "Mark the ticket ready",
+      "scope": "ticket",
+      "enabled": false,
+      "reason": "Only a ticket that needs you can be marked ready.",
+      "confirm": "Mark the ticket ready? Ship takes it as it is.",
+      "inputs": []
+    },
+    {
+      "id": "answer",
+      "label": "Answer the ticket",
+      "scope": "ticket",
+      "enabled": false,
+      "reason": "Only a planner's question can be answered.",
+      "confirm": "Send this answer to the ticket's planner? It plans the ticket again with it.",
+      "inputs": [
+        {
+          "name": "answer",
+          "kind": "text",
+          "placeholder": "Your answer"
+        }
+      ]
+    },
+    {
+      "id": "start",
+      "label": "Start #826 #827 #900",
+      "scope": "board",
+      "enabled": true,
+      "reason": null,
+      "confirm": "Start #826 #827 #900? Agents plan, build, review and hand them off.",
+      "inputs": [
+        {
+          "name": "tickets",
+          "kind": "ticket-ids",
+          "default": "column:ready"
+        }
+      ]
+    },
+    {
+      "id": "plan",
+      "label": "Plan #826 #827 #900",
+      "scope": "board",
+      "enabled": true,
+      "reason": null,
+      "confirm": "Plan #826 #827 #900 without building? You can build the plans later.",
+      "inputs": [
+        {
+          "name": "tickets",
+          "kind": "ticket-ids",
+          "default": "column:ready"
+        }
+      ]
+    },
+    {
+      "id": "ship",
+      "label": "Ship",
+      "scope": "board",
+      "enabled": true,
+      "reason": null,
+      "confirm": "Ship #825 #824? This builds their PR stacks, then runs the push and PR commands below; the build fills in each commit and the remote tip it read.\n\nStack 1 on main: #825, then #824\n\ngit -C /w/825 push --force-with-lease=refs/heads/feat/825:<origin's tip at build> origin <built commit>:refs/heads/feat/825\ngit -C /w/825 branch --set-upstream-to=origin/feat/825 feat/825\ngh pr create -R acme/app --head feat/825 --base main --title 'Filter runs' --body-file /s/plans/825.pr.md\ngit -C /w/824 push --force-with-lease=refs/heads/feat/824:<origin's tip at build> origin <built commit>:refs/heads/feat/824\ngit -C /w/824 branch --set-upstream-to=origin/feat/824 feat/824\ngh pr create -R acme/app --head feat/824 --base feat/825 --title 'Show runs without their payload' --body-file /s/plans/824.pr.md",
+      "inputs": [],
+      "confirms": "b101fa71a36c87af"
+    }
+  ],
+  "history": [
+    {
+      "id": "20261027-113232",
+      "outcome": "finished",
+      "startedMs": 1793100752000,
+      "durationMs": 928000,
+      "costUsd": null,
+      "tickets": [
+        "824",
+        "825",
+        "826",
+        "827"
+      ],
+      "ready": 2,
+      "needsYou": 0,
+      "kind": "sprint",
+      "title": "Sprint run · 4 tickets",
+      "finishedMs": 1793101680000
+    }
+  ],
+  "errors": []
+}

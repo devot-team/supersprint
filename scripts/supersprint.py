@@ -62,6 +62,12 @@ Commands:
     mark ID STATUS [--pr URL]       set a handoff's status: ready (after the user fixed a ticket that
                                     needed them, so ship takes it), needs-human, shipped
     stack plan|build [IDS] [--squash]  internal, for the ship skill: the PR stacks of the ready tickets
+    ship [ID ...] [--squash] [--detach]
+                                    build the PR stacks of the ready tickets as a ship job, check
+                                    nothing moved, run the push and PR commands, then mark the
+                                    tickets shipped and move them to review
+    ship [ID ...] [--squash] --hold only build: the job waits with the exact push and PR commands
+    ship --publish JOB [--detach]   publish a held job
     move ID COLUMN_KEY              move a ticket to a configured column (ready, doing, review) or a named one
 """
 
@@ -1406,16 +1412,22 @@ def new_run(p: Project, wanted: list[str], force: bool = False, plan_only: bool 
     return run
 
 
-def detach_run(p: Project, run, extra: list[str] | None = None) -> dict:
-    """Run `run --resume RUN` (with `extra`) in the background, logging to the run's detached.log, and
-    record the child as the run's runner: {run, pid, log, tickets}."""
-    cmd = [sys.executable, str(Path(__file__).resolve()), "--config", str(p.dir / "config.json"), "run", "--resume", run.id,
-           *(extra or [])]
-    with open(run.dir / "detached.log", "a") as out:
+def detach(p: Project, argv: list[str], folder: Path) -> int:
+    """Run this CLI with `argv` in the background, in its own session, logging to `folder`'s
+    detached.log: the one place that spawns a detached job. The child's pid."""
+    cmd = [sys.executable, str(Path(__file__).resolve()), "--config", str(p.dir / "config.json"), *argv]
+    with open(folder / "detached.log", "a") as out:
         proc = subprocess.Popen(cmd, cwd=p.root, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                 start_new_session=True)
-    run.update(pid=proc.pid)
-    return {"run": run.id, "pid": proc.pid, "log": str(run.dir / "log.txt"), "tickets": [t["ref"] for t in run.tickets]}
+    return proc.pid
+
+
+def detach_run(p: Project, run, extra: list[str] | None = None) -> dict:
+    """Run `run --resume RUN` (with `extra`) in the background (`detach`), and record the child as the
+    run's runner: {run, pid, log, tickets}."""
+    pid = detach(p, ["run", "--resume", run.id, *(extra or [])], run.dir)
+    run.update(pid=pid)
+    return {"run": run.id, "pid": pid, "log": str(run.dir / "log.txt"), "tickets": [t["ref"] for t in run.tickets]}
 
 
 def cmd_run(a) -> None:
@@ -1606,10 +1618,20 @@ def cmd_stack(a) -> None:
         if problems:
             raise SystemExit(1)
         return
-    p = require_project(a.config)
+    print(json.dumps(stack_report(require_project(a.config), a.action, a.ids, a.squash), indent=2))
+
+
+def stack_report(p: Project, action: str, ids: list[str], squash: bool = False, run_dir: Path | None = None) -> dict:
+    """What `stack plan` or `stack build` prints: the stacks of the ready tickets `ids` (default:
+    every ready one). A build commits and rebases local branches only, in `run_dir` (default: a new
+    `runs/ship-<time>` folder) it keeps the agents' files and `built.json`, and each stack gets its
+    exact publish `commands` (and, in `publish`, which ticket each one is for). A plan gives each
+    stack `preview` instead: those commands as the build will write them, with placeholders for the
+    commit it makes and the remote tip it reads (`stacking.commands`). Only a build's commands run."""
+    import stacking
     cfg = p.config
     t = tracker_for(p)
-    wanted = {t.norm_id(x) for x in a.ids}
+    wanted = {t.norm_id(x) for x in ids}
     ready = [h for h in handoffs(p) if h.get("status") == "ready" and (not wanted or h["id"] in wanted)]
     if not ready:
         raise SystemExit("No ready tickets to ship.")
@@ -1627,7 +1649,7 @@ def cmd_stack(a) -> None:
         warnings.append("`gh stack` is not installed: the PRs are chained, but GitHub gets no stack "
                         "(gh extension install github/gh-stack)")
         link = False
-    if a.action == "build":
+    if action == "build":
         git(p.root, "fetch", "-q", "origin")
     # A handoff's `base:` is what the loop wrote. Where the branch sits now comes from git: the
     # developer may have rebased the ticket onto another branch since.
@@ -1645,31 +1667,360 @@ def cmd_stack(a) -> None:
             pr = next((f" (PR #{x['number']})" for x in prs if x["headRefName"] == real), "")
             warnings.append(f"{t.ref(h['id'])}: its handoff says base `{noted}`, but its branch sits on `{real}`{pr}; ship uses `{real}`")
             h["base"] = real
-            if a.action == "build":
+            if action == "build":
                 stacking.set_meta(Path(h["path"]), "base", real)
     stacks = stacking.plan(ready, trunk, mode, prs, me, link)
-    squash = []
+    to_squash = []
     for s in stacks:
         for x in s["tickets"]:
             onto = stacking.onto_for(x, stacking.trunk_of(cfg["base"]), s["anchor"]) if Path(x["worktree"]).is_dir() else ""
             own = stacking.own_commits(x["worktree"], x, onto) if x["rebase"] and onto else []
             if own and len(own) > 1:
-                squash.append({"ref": t.ref(x["id"]), "id": x["id"], "worktree": x["worktree"], "commits": len(own)})
-    if a.action == "build":
+                to_squash.append({"ref": t.ref(x["id"]), "id": x["id"], "worktree": x["worktree"], "commits": len(own)})
+    if action == "build":
         import adapters
-        builder = stacking.Builder(run_project(p), cfg, p.dir, stacking.run_dir_for(p.dir), adapters.run_agent, ref=t.ref,
-                                   squash=a.squash)
+        builder = stacking.Builder(run_project(p), cfg, p.dir, run_dir or stacking.run_dir_for(p.dir), adapters.run_agent, ref=t.ref,
+                                   squash=squash)
         stacks = builder.build(stacks)
         stacking.commands(stacks, cfg["repo"], str(p.root), p.dir, prs, bool(cfg["pr"].get("draft")))
         builder.run_dir.mkdir(parents=True, exist_ok=True)
         built = builder.run_dir / "built.json"
         built.write_text(json.dumps(stacking.built_record(stacks, t.ref), indent=2))
+    else:
+        stacking.commands(stacks, cfg["repo"], str(p.root), p.dir, prs, bool(cfg["pr"].get("draft")), preview=True)
     keep = ("id", "title", "branch", "base", "parent", "worktree", "risk", "sensitive", "path", "rebase", "status", "reason",
-            "rebased", "resolved", "relined", "outOfPlan", "checks", "findings", "conflicts", "commit", "stat")
-    print(json.dumps({"mode": mode, "link": link, "warnings": warnings, "squash": squash,
-                      **({"built": str(built)} if a.action == "build" else {}), "stacks": [
+            "rebased", "resolved", "relined", "outOfPlan", "checks", "findings", "conflicts", "commit", "stat", "prUrl")
+    return {"mode": mode, "link": link, "warnings": warnings, "squash": to_squash,
+            **({"built": str(built)} if action == "build" else {}), "stacks": [
         {**{k: v for k, v in s.items() if k != "tickets"},
-         "tickets": [{"ref": t.ref(x["id"]), **{k: x[k] for k in keep if k in x}} for x in s["tickets"]]} for s in stacks]}, indent=2))
+         "tickets": [{"ref": t.ref(x["id"]), **{k: x[k] for k in keep if k in x}} for x in s["tickets"]]} for s in stacks]}
+
+
+# --- ship: the ship skill's steps as a job ----------------------------------------------------------
+
+# The template's sections a PR body fills, by what their heading says.
+PR_SECTIONS = (("changes", r"change"), ("testing", r"test"), ("risk", r"risk"), ("revert", r"revert|roll ?back"))
+PR_EXTRA = (("testing", "Testing"), ("risk", "Risk"), ("revert", "How to revert"))
+SHIP_COMMAND_TIMEOUT = 600  # seconds one push or gh command may take
+_PR_URL = re.compile(r"https?://\S+/pull/\d+")
+
+
+def _note_bullets(text: str) -> list[str]:
+    items = [line[2:].strip() for line in text.splitlines() if line.startswith("- ")]
+    return [] if items == ["None"] else items
+
+
+def pr_body(p: Project, note: dict) -> str:
+    """A ticket's default PR body, from its handoff note: the worktree's copy of `pr.template` with
+    its first line replaced by `pr.ticketLine` ({ref}, {id}, {url}, {name}), the PR changes in its
+    changes section, and its Testing, Risk and revert sections filled from the note. A high-risk
+    ticket gets those three below the changes when the template has none. Without a template: the
+    ticket line and the changes."""
+    cfg = p.config["pr"]
+    body = note.get("body") or ""
+    line = cfg.get("ticketLine") or ""
+    for key, value in (("ref", tracker_for(p).ref(note["id"])), ("id", note["id"]), ("url", note.get("card") or ""),
+                       ("name", note.get("title") or "")):
+        line = line.replace("{" + key + "}", value)
+    said = lambda title: "" if section(body, title) in ("", "Not stated.") else section(body, title)  # noqa: E731
+    filled = {"changes": "\n".join(f"- {x}" for x in _note_bullets(section(body, "PR changes"))),
+              "testing": said("Testing"), "risk": said("Risk"), "revert": said("How to revert")}
+    where = Path(note.get("worktree") or p.root) / cfg["template"] if cfg.get("template") else None
+    template = where.read_text() if where and where.is_file() else ""
+    has: set[str] = set()
+    if template:
+        lines = template.splitlines()
+        out, skip = [line or lines[0]], False
+        for ln in lines[1:]:
+            m = re.match(r"^#{1,6}\s+(.+?)\s*$", ln)
+            if m:
+                key = next((k for k, pattern in PR_SECTIONS if re.search(pattern, m.group(1), re.I)), None)
+                skip = bool(key and key not in has and filled[key])
+                out.append(ln)
+                if key and key not in has:
+                    has.add(key)
+                    if skip:
+                        out += ["", filled[key], ""]  # the template's placeholder under it goes
+                continue
+            if not skip:
+                out.append(ln)
+    else:
+        out = [line, "", filled["changes"]]
+    if note.get("risk") == "high":
+        for key, title in PR_EXTRA:
+            if key not in has:
+                out += ["", f"## {title}", "", filled[key] or "Not stated."]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip() + "\n"
+
+
+def run_shell(cmd: str, cwd: Path) -> subprocess.CompletedProcess:
+    """Run one publish command, through a shell: the commands are quoted for one, and `gh stack
+    link` runs after a `cd`. The seam the tests replace."""
+    try:
+        return subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                              timeout=SHIP_COMMAND_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(cmd, 124, "", f"timed out after {SHIP_COMMAND_TIMEOUT} s")
+
+
+def ship_jobs(p: Project) -> list[dict]:
+    import runmodel
+    return [j for j in runmodel.jobs(runs_dir(p)) if j["kind"] == "ship"]
+
+
+def _why(e: BaseException) -> str:
+    if isinstance(e, SystemExit):
+        return e.code if isinstance(e.code, str) else f"exited {e.code}"
+    return f"{type(e).__name__}: {e}"
+
+
+def _step(job, name: str, state: str, result: str | None = None) -> None:
+    """Start a step of a job (`running`), or end its running one as done or failed, with `result`."""
+    now = int(time.time() * 1000)
+    steps = list(job.state().get("steps") or [])
+    if state == "running":
+        steps.append({"name": name, "state": "running", "startMs": now, "endMs": None, "result": None})
+    else:
+        for s in reversed(steps):
+            if s.get("name") == name and s.get("state") == "running":
+                s.update(state=state, endMs=now, result=result)
+                break
+    job.update(steps=steps)
+
+
+def _fail(job, step: str, why: str) -> None:
+    import runner
+    _step(job, step, "failed", why.splitlines()[0])
+    job.update(phase="failed", outcome="failed", error=why, finished=runner.now())
+    job.log(f"{step} failed: {why.splitlines()[0]}")
+
+
+def ship_build(p: Project, job) -> dict:
+    """The build phase of a ship job: `stack build` for its tickets, in the job's folder. When a
+    stack has commands it goes on to `publish`, or, for a job that `hold`s, waits for the person to
+    confirm the exact commands (`ship --publish`); else it ends finished with what stopped. A job
+    started with what the person `confirmed` (the board's Ship: each stack's commands as its plan
+    showed them, `stacking.digest`) fails, pushing nothing, when a stack's built commands are not
+    one of those. What `stack build` prints."""
+    import runner
+    import stacking
+    st = job.state()
+    _step(job, "build", "running")
+    job.log("building the PR stacks")
+    try:
+        report = stack_report(p, "build", st.get("ids") or [], bool(st.get("squash")), job.dir)
+    except BaseException as e:  # noqa: BLE001 - SystemExit too: the job says why it ended
+        _fail(job, "build", _why(e))
+        raise
+    stacks = report["stacks"]
+    tickets = [x for s in stacks for x in s["tickets"]]
+    built = [x for x in tickets if x.get("status") == "built"]
+    held = [x for x in tickets if x.get("status") != "built"]
+    _step(job, "build", "done", f"{len(built)} built" + (f", {len(held)} not" if held else ""))
+    changes = {"stacks": stacks, "built": report["built"], "warnings": report["warnings"], "mode": report["mode"],
+               "link": report["link"]}
+    confirmed = st.get("confirmed")
+    if confirmed is not None and any(s.get("commands") for s in stacks):
+        _step(job, "confirm", "running")
+        changed = stacking.unconfirmed(stacks, list(confirmed))
+        if changed:
+            why = ("The stacks changed since the confirmation showed them, so nothing was pushed: "
+                   + "; ".join(changed) + " would not run the commands it showed. Look at the plan and ship again.")
+            job.update(**changes)
+            _fail(job, "confirm", why)
+            raise SystemExit(why)
+        _step(job, "confirm", "done", "as confirmed")
+    if any(s.get("commands") for s in stacks) and st.get("hold"):
+        job.update(**changes, phase="waiting")
+        job.log("built: confirm the push to publish")
+    elif any(s.get("commands") for s in stacks):
+        job.update(**changes, phase="publish")
+        job.log("built: publishing")
+    else:
+        why = "Nothing can be published: " + "; ".join(f"{x['ref']} {x.get('reason') or x.get('status')}" for x in held)
+        job.update(**changes, phase="finished", outcome="stopped", error=why, finished=runner.now())
+        job.log("built nothing to publish")
+    return report
+
+
+def ship_publish(p: Project, job) -> dict:
+    """The publish phase of a ship job the person confirmed: check that nothing moved since the
+    build (`stacking.verify`), write each new pull request's body unless one was written after the
+    build started, run each stack's commands in order (a stack stops at its first failure, the
+    others go on), and mark every ticket whose pull request is open shipped and move it to review.
+    {job, outcome (shipped, partial or failed), stacks [{tickets [{id, ref, pr}]}], failed, warnings}."""
+    import stacking
+    st = job.state()
+    _step(job, "verify", "running")
+    try:
+        record = json.loads(Path(st["built"]).read_text())
+    except (OSError, ValueError, KeyError, TypeError):
+        record = None
+    problems = stacking.verify(record) if isinstance(record, dict) else ["the build's record is gone; run ship again"]
+    if problems:
+        why = "Something changed since the build, so nothing was pushed:\n" + "\n".join(problems)
+        _fail(job, "verify", why)
+        raise SystemExit(why)
+    _step(job, "verify", "done", "ok")
+    try:
+        return _publish(p, job, st)
+    except BaseException as e:  # noqa: BLE001 - the job says why it ended
+        _fail(job, "publish", _why(e))
+        raise
+
+
+def _publish(p: Project, job, st: dict) -> dict:
+    import runner
+    t = tracker_for(p)
+    since = float(st.get("createdTs") or 0)
+    plans = p.dir / "plans"
+    plans.mkdir(parents=True, exist_ok=True)
+    for s in st["stacks"]:
+        for step in s.get("publish") or []:
+            path = plans / f"{step['id']}.pr.md"
+            if step["kind"] != "pr-create" or (path.is_file() and path.stat().st_mtime >= since):
+                continue  # a body written after the build started (the ship skill's) wins
+            note = p.dir / "handoffs" / f"{step['id']}.md"
+            path.write_text(pr_body(p, read_handoff(note)) if note.is_file() else t.ref(step["id"]) + "\n")
+    published: dict[str, str] = dict(st.get("published") or {})
+    failed, warnings, out = [], [], []
+    for n, s in enumerate(st["stacks"], 1):
+        steps = s.get("publish") or []
+        by_id = {x["id"]: x for x in s["tickets"]}
+        if steps:
+            _step(job, f"stack {n}", "running")
+        for step in steps:
+            job.log(f"$ {step['cmd']}")
+            r = run_shell(step["cmd"], p.root)
+            if r.returncode != 0:
+                said = ((r.stderr or "") + (r.stdout or "")).strip()
+                error = said[-1000:] or f"exited {r.returncode}"
+                if "stale info" in said:
+                    error += "\nThe remote branch moved since the build: run ship again."
+                failed.append({"stack": n, "id": step["id"], "cmd": step["cmd"], "error": error})
+                job.log(f"failed: {error.splitlines()[0]}")
+                break
+            if step["kind"] in ("pr-create", "pr-edit"):
+                tid = step["id"]
+                found = _PR_URL.search(r.stdout or "")
+                url = found.group(0) if found else by_id.get(tid, {}).get("prUrl") or ""
+                published[tid] = url
+                job.update(published=published)
+                ref = t.ref(tid)
+                try:
+                    for line in mark_note(p, tid, "shipped", url or None):
+                        job.log(line)
+                except SystemExit as e:
+                    warnings.append(f"{ref}: its handoff note was not marked shipped: {_why(e)}")
+                try:
+                    job.log(move_ticket(p, tid, "review"))
+                except (SystemExit, RuntimeError, OSError) as e:
+                    warnings.append(f"{ref}: it was not moved to review: {_why(e) if isinstance(e, SystemExit) else e}")
+        if steps:
+            broke = next((f for f in failed if f["stack"] == n), None)
+            _step(job, f"stack {n}", "failed" if broke else "done", broke["error"].splitlines()[0] if broke else "published")
+        out.append({"tickets": [{"id": x["id"], "ref": x.get("ref") or t.ref(x["id"]), "pr": published.get(x["id"])}
+                                for x in s["tickets"] if x.get("status") == "built"]})
+    held = [x for s in st["stacks"] for x in s["tickets"] if x.get("status") != "built"]
+    outcome = "failed" if not published else "partial" if failed or held else "shipped"
+    job.update(phase="failed" if outcome == "failed" else "finished", outcome=outcome, failed=failed,
+               warnings=list(st.get("warnings") or []) + warnings, finished=runner.now(),
+               error=("; ".join(f["error"].splitlines()[0] for f in failed) or None))
+    job.log(f"ship {outcome}: {len(published)} pull request(s)")
+    return {"job": job.id, "outcome": outcome, "stacks": out, "failed": failed, "warnings": warnings}
+
+
+def ship_through(p: Project, job) -> dict:
+    """A ship job from its build to its end: the build, then, unless the job holds or nothing built,
+    the publish. What the publish prints (with the build's warnings too), else what the build did."""
+    report = ship_build(p, job)
+    if job.state().get("phase") != "publish":
+        return {**report, "job": job.id}
+    result = ship_publish(p, job)
+    return {**result, "warnings": list(report["warnings"]) + list(result["warnings"])}
+
+
+def cmd_ship(a) -> None:
+    """The ship skill's steps as a job: plan and build the stacks, then push and open the pull
+    requests. Nothing is pushed that the person did not confirm: the board's Ship confirmation shows
+    the stack plan and its commands (`stack plan`), and the ship skill holds the build to show the
+    built commands before it publishes.
+
+    ship [IDS] [--squash] [--detach]   build the PR stacks of the ready tickets (default: all) in a
+                                       new `runs/ship-<time>` job, then check nothing moved and run
+                                       each stack's exact commands; mark the tickets shipped and
+                                       move them to review.
+    ship [IDS] [--squash] --hold       only the build: it ends waiting, with each stack's exact
+                                       commands.
+    ship [IDS] ... --confirmed DIGEST  (repeated) the board's Ship: publish only when each stack the
+                                       build gives commands for is one the person confirmed.
+    ship --publish JOB [--detach]      publish a held job, the newest ship, as above.
+
+    --detach starts the job in the background and prints {job, pid, log} at once."""
+    import runner
+    import stacking
+    p = require_project(a.config)
+    if a.job:  # the background half of --detach
+        d = runs_dir(p) / a.job
+        if not (d / runner.JOB_FILE).is_file():
+            raise SystemExit(f"No ship job {a.job}.")
+        job = runner.Job(d)
+        _wait(lambda: job.state().get("pid") == os.getpid())  # the parent records this process first
+        job.update(pid=os.getpid())
+        phase = job.state().get("phase")
+        if phase == "build":
+            ship_through(p, job)
+        elif phase == "publish":
+            ship_publish(p, job)
+        else:
+            raise SystemExit(f"Ship job {a.job} has nothing to do ({phase}).")
+        return
+    if a.publish:
+        if a.ids or a.squash or a.hold or a.confirmed:
+            raise SystemExit("--publish takes only the job: its tickets and squash were set by its build.")
+        jobs = ship_jobs(p)
+        found = next((j for j in jobs if j["id"] == a.publish), None)
+        if found is None:
+            raise SystemExit(f"No ship job {a.publish}.")
+        if found is not jobs[-1]:
+            raise SystemExit(f"Ship job {a.publish} is not the newest ship ({jobs[-1]['id']}); run ship again.")
+        if found["state"] != "waiting":
+            raise SystemExit(f"Ship job {a.publish} is not waiting to be published ({found['state']}).")
+        job = runner.Job(runs_dir(p) / a.publish)
+        job.update(phase="publish", pid=os.getpid())  # claimed: a second publish is refused
+        if a.detach:
+            pid = detach(p, ["ship", "--job", job.id], job.dir)
+            job.update(pid=pid)
+            print(json.dumps({"job": job.id, "pid": pid, "log": str(job.dir / "log.txt")}))
+            return
+        result = ship_publish(p, job)
+        print_json(result)
+        if result["outcome"] == "failed":
+            raise SystemExit(1)
+        return
+    t = tracker_for(p)
+    wanted = list(dict.fromkeys(t.norm_id(x) for x in a.ids))
+    ready = {h["id"] for h in handoffs(p) if h.get("status") == "ready"}
+    if not ready:
+        raise SystemExit("No ready tickets to ship.")
+    not_ready = [i for i in wanted if i not in ready]
+    if not_ready:
+        raise SystemExit(f"{t.ref(not_ready[0])} is not ready to ship.")
+    if any(j["state"] == "running" for j in ship_jobs(p)):
+        raise SystemExit("A ship is already running; wait for it to finish.")
+    job = runner.Job(stacking.new_job_dir(p.dir))
+    job.update(id=job.id, kind="ship", created=runner.now(), createdTs=time.time(), ids=wanted, squash=bool(a.squash),
+               hold=bool(a.hold), confirmed=a.confirmed, pid=os.getpid(), phase="build", steps=[], published={}, failed=[])
+    job.log(f"ship {job.id}: " + (" ".join(t.ref(i) for i in wanted) or "every ready ticket"))
+    if a.detach:
+        pid = detach(p, ["ship", "--job", job.id], job.dir)
+        job.update(pid=pid)
+        print(json.dumps({"job": job.id, "pid": pid, "log": str(job.dir / "log.txt")}))
+        return
+    result = ship_through(p, job)
+    print_json(result)
+    if result.get("outcome") == "failed":
+        raise SystemExit(1)
 
 
 def _write_stop(run_dir: Path, tickets: list[str] | None) -> None:
@@ -1944,7 +2295,7 @@ def cmd_board(a) -> None:
     now = runmodel.clock()
     snaps, checks, details, questions = boardmodel.gather(runs_dir(p), now)
     out = boardmodel.board(got["cards"], got["notes"], got["stack"], snaps, checks, details, got["project"], now,
-                           questions=questions)
+                           questions=questions, jobs=runmodel.jobs(runs_dir(p)))
     out["errors"] = got["errors"]
     print_json(out)
 
@@ -2022,24 +2373,31 @@ def cmd_handoffs(a) -> None:
     print(json.dumps(notes, indent=2))
 
 
-def cmd_mark(a) -> None:
-    p = require_project(a.config)
-    path = p.dir / "handoffs" / f"{tracker_for(p).norm_id(a.id)}.md"
+def mark_note(p: Project, ticket_id: str, status: str, pr: str | None = None) -> list[str]:
+    """Set a handoff note's status (and its PR); a shipped ticket's decisions go into the decisions
+    log. What it did, one line each."""
+    path = p.dir / "handoffs" / f"{tracker_for(p).norm_id(ticket_id)}.md"
     if not path.is_file():
-        raise SystemExit(f"No handoff for {a.id}")
+        raise SystemExit(f"No handoff for {ticket_id}")
     text = path.read_text()
-    text = re.sub(r"^status:.*$", f"status: {a.status}", text, count=1, flags=re.M)
-    if a.pr:
+    text = re.sub(r"^status:.*$", f"status: {status}", text, count=1, flags=re.M)
+    if pr:
         text = re.sub(r"^pr:.*$\n?", "", text, flags=re.M)
-        text = text.replace("\n---", f"\npr: {a.pr}\n---", 1)
+        text = text.replace("\n---", f"\npr: {pr}\n---", 1)
     path.write_text(text)
-    print(f"{a.id} -> {a.status}")
-    if a.status == "shipped":
+    said = [f"{ticket_id} -> {status}"]
+    if status == "shipped":
         note = read_handoff(path)
         decisions = [line[2:].strip() for line in section(note["body"], "Decisions").splitlines() if line.startswith("- ")]
         ref = tracker_for(p).ref(note["id"])
-        if knowledge.log_decisions(p.dir, ref, note.get("title", ""), decisions, a.pr or note.get("pr")):
-            print(f"logged {len(decisions)} decision(s) in {p.dir / 'decisions.md'}")
+        if knowledge.log_decisions(p.dir, ref, note.get("title", ""), decisions, pr or note.get("pr")):
+            said.append(f"logged {len(decisions)} decision(s) in {p.dir / 'decisions.md'}")
+    return said
+
+
+def cmd_mark(a) -> None:
+    for line in mark_note(require_project(a.config), a.id, a.status, a.pr):
+        print(line)
 
 
 SUGGEST = {
@@ -2127,14 +2485,18 @@ def cmd_annotate(a) -> None:
     print(knowledge.index_line(it))
 
 
-def cmd_move(a) -> None:
-    p = require_project(a.config)
+def move_ticket(p: Project, ticket_id: str, column: str) -> str:
+    """Move a ticket to a configured column (ready, doing, review) or a named one; what it did."""
     t = tracker_for(p)
     if (missing := t.missing_creds()):
         raise SystemExit(f"Cannot move: {missing}")
-    target = p.config["tracker"]["columns"].get(a.column, a.column)
-    ticket_id = t.norm_id(a.id)
-    print(f"{t.ref(ticket_id)} {t.move(ticket_id, target)} -> {target}")
+    target = p.config["tracker"]["columns"].get(column, column)
+    tid = t.norm_id(ticket_id)
+    return f"{t.ref(tid)} {t.move(tid, target)} -> {target}"
+
+
+def cmd_move(a) -> None:
+    print(move_ticket(require_project(a.config), a.id, a.column))
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -2167,6 +2529,16 @@ def main(argv: list[str] | None = None) -> None:
     x.add_argument("ids", nargs="*", help="the tickets; for verify, the `built` file of stack build")
     x.add_argument("--squash", action="store_true", help="the user confirmed: squash a ticket with more than one commit into one")
     x.set_defaults(fn=cmd_stack)
+    x = sub.add_parser("ship", help="build the PR stacks of the ready tickets as a job, then push and open the PRs")
+    x.add_argument("ids", nargs="*", help="the tickets (default: every ready one)")
+    x.add_argument("--squash", action="store_true", help="the user confirmed: squash a ticket with more than one commit into one")
+    x.add_argument("--hold", action="store_true", help="only build: wait with the exact commands for --publish")
+    x.add_argument("--confirmed", action="append", metavar="DIGEST",
+                   help="a stack the person confirmed, as its commands' fingerprint: publish only stacks that match")
+    x.add_argument("--publish", metavar="JOB", help="push and open the pull requests a held ship job built, after checking nothing moved")
+    x.add_argument("--detach", action="store_true", help="run the job in the background")
+    x.add_argument("--job", help=argparse.SUPPRESS)  # the child of --detach: the job to carry on
+    x.set_defaults(fn=cmd_ship)
     x = sub.add_parser("status"); x.add_argument("run", nargs="?"); x.add_argument("--json", action="store_true"); x.set_defaults(fn=cmd_status)
     x = sub.add_parser("snapshot", help="the run's snapshot as JSON: phases, tickets, agents, usage, liveness")
     x.add_argument("run", nargs="?"); x.add_argument("--json", action="store_true", help="the default; accepted for symmetry with status")

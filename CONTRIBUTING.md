@@ -43,6 +43,23 @@ from the cases in `tests/fixtures/details/`, and written again with `UPDATE_GOLD
 unittest tests.test_detail`. `scripts/supersprint.py`
 is the CLI the skills call; `scripts/stacking.py` builds the pull request stacks for the ship skill.
 
+`supersprint.py ship [ids]` runs the ship skill's steps as one job in a `runs/ship-<time>` folder.
+It builds the stacks, runs `stack verify`, runs that build's commands, then marks the tickets
+shipped and moves them to review. Nothing is published that the person has not seen first. The
+board's Ship confirmation shows what `stack plan` says and each stack's commands, from
+`stacking.commands(..., preview=True)`. Those are the commands the build writes, with placeholders
+for the commit it makes and the lease it reads. Two checks bind that confirmation to what runs.
+The ship action carries `confirms`, a fingerprint of what its sheet shows (`stacking.digest`); the
+page sends it back with `/act`, and the server refuses (409) when its board now shows something
+else. The action then passes each shown stack's fingerprint as `--confirmed`. The job's build gives
+each stack `preview` too, its own commands with the placeholders put back, and when one of them is
+not a confirmed stack (`stacking.unconfirmed`) the job fails at its `confirm` step and pushes
+nothing. The ship skill runs `ship --hold`, which stops
+after the build with the exact commands, and then `ship --publish <job>`. A job folder holds
+`job.json` (`runner.Job`) and no run.json, so every reader that takes the newest run.json for the
+newest run reads past it. `runmodel.jobs` is its only reader. `screens.Action.page_only` keeps Ship
+on the board page: the screens and the TUI never offer it on a key.
+
 `scripts/boardmodel.py` is the board model: what the dashboard's board shows, as one piece of data
 (shape `board-1`), which `supersprint.py board` prints. Its `board()` is a pure function of the
 tracker's cards (`tickets --board`), the ship notes, the stack plan and the runs' snapshots, plus the

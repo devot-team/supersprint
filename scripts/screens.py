@@ -774,6 +774,9 @@ class Context:
     chosen: tuple[str, ...] = ()
     refs: str = ""
     given: str = ""
+    squash: tuple[str, ...] = ()  # of the chosen tickets, those the person agreed to squash into one commit
+    shown: tuple[str, ...] = ()  # what a ship's confirmation shows: the stack plan and its commands, one per line
+    confirmed: tuple[str, ...] = ()  # each shown stack's commands as a fingerprint: the ship publishes only those
 
 
 @dataclass(frozen=True)
@@ -794,6 +797,10 @@ class Action:
     # What the person types for it ({name, kind, placeholder}), or None. An action that takes text runs
     # only from the board, which has the field: the screens never offer it on a key.
     input: dict | None = None
+    # Offered only on the board page, whose confirmation shows what the person must see first (a
+    # ship's stack plan and commands); the screens and the TUI keep their own way (the Ship screen's
+    # request).
+    page_only: bool = False
 
     def applies(self, c: Context) -> bool:
         if c.screen not in self.screens or (c.screen in RUN_SCREENS and c.snap is None):
@@ -898,7 +905,36 @@ ACTIONS: tuple[Action, ...] = (
            done=lambda c, out: f"Planning {c.refs}",
            sentence=lambda c: f"Plan {c.refs or 'the ready tickets'} without building? You can build the plans later.",
            why_not=lambda c: "No ticket is ready to plan."),
+    # The ship skill's own command as one job: `ship` builds the stacks, then pushes and opens the
+    # pull requests. On the board, `chosen` is the tickets to ship in stack order, `shown` what
+    # `stack plan` says and its push and PR commands (the confirmation shows them, and without them
+    # nothing ships), `confirmed` those commands as the job checks its build's against, and `target`
+    # a ship job that is running.
+    Action("ship", "u", BOARD, False,
+           when=lambda c: bool(c.chosen) and bool(c.shown) and bool(c.confirmed) and not c.target,
+           label=lambda c: "ship",
+           confirm=lambda c: f"press u again to ship {c.refs}",
+           argv=lambda c: ["ship", *c.chosen, *(["--squash"] if c.squash else []),
+                           *[x for d in c.confirmed for x in ("--confirmed", d)], "--detach"],
+           done=lambda c, out: "Shipping",
+           sentence=lambda c: f"Ship {c.refs or 'the tickets to ship'}? This builds their PR stacks, then runs the push "
+                              "and PR commands below; the build fills in each commit and the remote tip it read."
+                              + _squashed(c) + ("\n\n" + "\n".join(c.shown) if c.shown else ""),
+           why_not=lambda c: ("A ship is already running." if c.target else "Nothing is ready to ship." if not c.chosen
+                              else "The stack plan's commands for these tickets could not be read, so there is nothing to confirm."),
+           page_only=True),
 )
+
+
+def _squashed(c: Context) -> str:
+    """What the ship's question says about the tickets it squashes, or ''."""
+    if not c.squash:
+        return ""
+    refs = c.refs.split()
+    named = [refs[c.chosen.index(t)] if t in c.chosen and len(refs) == len(c.chosen) else f"#{t}" for t in c.squash]
+    if len(named) == 1:
+        return f" {named[0]} is squashed into one commit."
+    return f" {' '.join(named)} are each squashed into one commit."
 
 
 Runner = Callable[[list[str]], tuple[int, str, str]]  # argv for supersprint.py -> (exit code, stdout, stderr)
@@ -1121,7 +1157,7 @@ class Session:
     def offered(self) -> list[Action]:
         """The actions that apply to what is shown and focused."""
         c = self._context()
-        return [a for a in ACTIONS if a.input is None and a.applies(c)]
+        return [a for a in ACTIONS if a.input is None and not a.page_only and a.applies(c)]
 
     @staticmethod
     def _aim(c: Context) -> str | None:

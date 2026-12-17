@@ -28,6 +28,7 @@ import boardview  # noqa: E402
 import dashboard  # noqa: E402
 import runcase  # noqa: E402
 import screens  # noqa: E402
+import stacking  # noqa: E402
 import supersprint as al  # noqa: E402
 from runcase import board_case, fixture, ms  # noqa: E402
 from test_boardview import inputs_of  # noqa: E402
@@ -400,6 +401,24 @@ class BoardTest(Base):
         self.assertEqual(answer["board"]["shape"], "board-1")
         self.act(event["tab"], action="stop-ticket", tickets=["824"])
         self.assertEqual(self.calls[-1], ["stop", runcase.RUN_ID, "--ticket", "824"])
+
+    def test_act_ships_the_tickets_to_ship_as_a_job(self):
+        event, res = self.first_event("/events?view=board")
+        self.addCleanup(res.close)
+        ship = next(a for a in event["board"]["actions"] if a["id"] == "ship")
+        commands = self.inputs["stack"]["stacks"][0]["preview"]
+        self.assertEqual((ship["enabled"], ship["confirm"]),
+                         (True, "Ship #825? This builds their PR stacks, then runs the push and PR commands below; the "
+                                "build fills in each commit and the remote tip it read.\n\nStack 1 on main: #825\n\n"
+                                + "\n".join(commands)))
+        self.act(event["tab"], 409, action="ship", tickets=[])  # without what its sheet showed, it does not run
+        self.act(event["tab"], 400, action="ship", tickets=[], confirms=["not", "a", "fingerprint"])
+        self.assertEqual(self.calls, [])
+        answer = self.act(event["tab"], action="ship", tickets=[], confirms=ship["confirms"])
+        self.assertEqual(self.calls, [["ship", "825", "--confirmed", stacking.digest(commands), "--detach"]])
+        self.assertEqual((answer["ok"], answer["notice"]), (True, {"text": "Shipping", "tone": "ok"}))
+        self.act(event["tab"], 404, action="publish", tickets=[])  # one confirmation: there is no second action
+        self.assertEqual(len(self.calls), 1)
 
     def test_act_refuses_what_the_board_does_not_offer(self):
         event, res = self.first_event("/events?view=board")

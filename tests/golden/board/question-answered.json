@@ -400,7 +400,8 @@
   ],
   "ship": {
     "canShip": true,
-    "stacks": []
+    "stacks": [],
+    "squash": []
   },
   "drafts": [],
   "actions": [
@@ -502,6 +503,16 @@
           "default": "column:ready"
         }
       ]
+    },
+    {
+      "id": "ship",
+      "label": "Ship",
+      "scope": "board",
+      "enabled": false,
+      "reason": "The stack plan's commands for these tickets could not be read, so there is nothing to confirm.",
+      "confirm": "Ship #825? This builds their PR stacks, then runs the push and PR commands below; the build fills in each commit and the remote tip it read.",
+      "inputs": [],
+      "confirms": null
     }
   ],
   "history": [
