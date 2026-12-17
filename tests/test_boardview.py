@@ -7,6 +7,7 @@ runner: the board it serves, the drawer, and the actions it runs or refuses.
 
 from __future__ import annotations
 
+import copy
 import io
 import json
 import shutil
@@ -24,6 +25,7 @@ import boardview  # noqa: E402
 import runcase  # noqa: E402
 import runmodel  # noqa: E402
 import screens  # noqa: E402
+import stacking  # noqa: E402
 from runcase import board_case, ms  # noqa: E402
 from test_board import Base as BoardBase  # noqa: E402
 
@@ -59,6 +61,7 @@ class Base(unittest.TestCase):
         else:
             state, self.now, alive = root / ".supersprint", ms(case["now"]), False
             (state / "runs").mkdir(parents=True)
+        runcase.write_jobs(state / "runs", case.get("jobs") or [])  # read through the reader's alive, as the dashboard does
         self.case = case
         self.data = inputs_of(case)
 
@@ -252,6 +255,41 @@ class ActTest(Base):
         live = self.session("mid-build")
         code, answer = live.act("resume")
         self.assertEqual((code, answer["notice"]["text"], self.calls), (409, "Only a stopped run can be resumed.", []))
+
+    def test_ship_runs_every_ticket_to_ship_as_one_job(self):
+        s = self.session("ready-to-ship")
+        shown = next(a for a in s.board["actions"] if a["id"] == "ship")["confirms"]
+        for confirms in (None, "0" * 16):  # what the sheet showed is not what the board shows now: nothing runs
+            code, answer = s.act("ship", [], None, confirms)
+            self.assertEqual((code, answer["notice"]["text"], self.calls),
+                             (409, "What it runs changed since the confirmation showed it: look at it again.", []))
+        code, answer = s.act("ship", [], None, shown)
+        preview = self.case["stack"]["stacks"][0]["preview"]
+        self.assertEqual((code, answer["ok"], self.calls),
+                         (200, True, [["ship", "825", "824", "--confirmed", stacking.digest(preview), "--detach"]]))
+        self.assertEqual(answer["notice"]["text"], "Shipping")
+        self.calls.clear()
+        self.assertEqual(s.act("ship", ["900"])[0], 409)  # ready to start, not to ship
+        self.assertEqual(s.act("ship", [], {"answer": "yes"})[0], 400)
+        self.assertEqual(s.act("publish")[0], 404)  # one confirmation: nothing publishes a second time
+        self.assertEqual(self.calls, [])
+
+    def test_a_waiting_ship_keeps_the_board_live_while_the_run_is(self):
+        jobs = copy.deepcopy(board_case("shipping")["jobs"])
+        jobs[0]["job"]["created"] = "2026-10-27T11:39:00"  # during the live run: the ship has the glance
+        s = self.session("mid-build", jobs=jobs)
+        self.assertEqual(s.board["glance"]["state"], "waiting")
+        self.assertTrue(s.live())
+
+    def test_a_ship_that_moves_on_reads_the_tracker_again(self):
+        s = self.session("shipping")
+        reads = self.reads
+        s.refresh()
+        self.assertEqual(self.reads, reads)  # nothing moved: the slow inputs are not read again
+        job = s.reader.runs_dir / self.case["jobs"][0]["id"] / "job.json"
+        job.write_text(json.dumps({**json.loads(job.read_text()), "phase": "finished", "outcome": "shipped"}))
+        s.refresh()
+        self.assertEqual(self.reads, reads + 1)
 
     def test_an_unknown_action_or_an_input_runs_nothing(self):
         s = self.session("mid-build")

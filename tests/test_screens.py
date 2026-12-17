@@ -751,7 +751,7 @@ class HelpTest(ActBase):
                 self.assertRegex(a.why_not(c), r"^[A-Z].*\.$", a.id)
 
     def test_every_action_is_offered_with_its_key_where_it_applies_and_nothing_else_is(self):
-        keyed = [a for a in screens.ACTIONS if a.input is None]  # an action that takes text runs from the board only
+        keyed = [a for a in screens.ACTIONS if a.input is None and not a.page_only]  # text, or the board page only
         self.assertEqual(set(self.CASES), {a.id for a in keyed})
         keys = {a.key for a in keyed}
         for a in keyed:
@@ -768,6 +768,17 @@ class HelpTest(ActBase):
             self.assertLessEqual({k["press"] for k in sc["help"]["rows"]} - keys, self.NAV, a.id)
             s.press(a.key)
             self.assertEqual(s.screen()["pending"], a.id)
+
+    def test_ship_is_on_the_board_page_only(self):
+        page = [a for a in screens.ACTIONS if a.page_only]
+        self.assertEqual([a.id for a in page], ["ship"])
+        for case, alive, place, focus in self.CASES.values():
+            self.alive = alive
+            s = self.session(case())
+            s.press(place)
+            if focus:
+                self.move_to(s, focus)
+            self.assertFalse(set(page) & set(s.offered()))
 
     def test_an_action_that_takes_text_is_never_offered_on_a_key(self):
         answer = next(a for a in screens.ACTIONS if a.id == "answer")

@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import runmodel  # noqa: E402
 import runner  # noqa: E402
 import screens  # noqa: E402
+import stacking  # noqa: E402
 from runmodel import NOT_OPEN, _natural, parse_ms, ref_for, short  # noqa: E402
 
 SHAPE = "board-1"
@@ -311,10 +312,50 @@ def run_of(row: dict, snap: dict, kind: str | None) -> dict:
 
 # --- actions ---------------------------------------------------------------------------------------
 
-def _context(a: screens.Action, snap: dict | None, target: dict | None, ready: list[str], refs: str) -> screens.Context:
+def _context(a: screens.Action, snap: dict | None, target: dict | None, ready: list[str], refs: str,
+             ship: dict | None = None) -> screens.Context:
+    """The context of an action: a board action on the chosen tickets, a ship on the tickets to ship
+    (`ship`: {chosen, refs, squash, shown, running}, `running` the ship job running, as the board
+    shows it), or a run action on the newest run."""
+    ship = ship or {}
+    if a.id == "ship":
+        return screens.Context("board", None, ship.get("running"), tuple(ship.get("chosen") or ()), ship.get("refs") or "",
+                               squash=tuple(ship.get("squash") or ()), shown=tuple(ship.get("shown") or ()),
+                               confirmed=tuple(ship.get("confirmed") or ()))
     if a.screens == screens.BOARD:
         return screens.Context("board", None, None, tuple(ready), refs)
     return screens.Context("run", snap, target)
+
+
+def ship_context(b_tickets: list[dict], ship_stacks: list[dict], squash: list[str], jobs: list[dict],
+                 ref: Callable[[str], str], asked: list[str] | None = None) -> dict:
+    """What the ship action reads: the tickets to ship (those `asked`, all by default) in stack order,
+    then the rest of the To ship column; their refs; the ones to squash; `shown`, what its
+    confirmation shows (`ship_shown`), and `confirmed`, each of its stacks' commands as a fingerprint
+    (`stacking.digest`), which the job's build must match to publish; and the ship job the board
+    shows running."""
+    to_ship = [t["id"] for t in b_tickets if t["column"] == "to-ship"]
+    order = [x["id"] for s in ship_stacks for x in s["tickets"] if x["id"] in to_ship]
+    order += [i for i in to_ship if i not in order]
+    chosen = [i for i in order if i in asked] if asked else order
+    ships = [j for j in jobs if j.get("kind") == "ship"]
+    shown = ship_shown(ship_stacks, chosen, ref)
+    return {"chosen": chosen, "refs": " ".join(ref(i) for i in chosen), "squash": [i for i in squash if i in chosen],
+            "shown": shown, "confirmed": [stacking.digest(s["commands"]) for s in ship_stacks] if shown else [],
+            "running": next((j for j in ships if j["state"] == "running"), None)}
+
+
+def ship_shown(ship_stacks: list[dict], chosen: list[str], ref: Callable[[str], str]) -> list[str]:
+    """What the Ship confirmation shows, one line each: what `stack plan` says (each stack, its base
+    and its tickets from the bottom up), a blank line, then each stack's push and PR commands as its
+    build will run them. Nothing ([]) unless the plan covers exactly the tickets to ship and gives
+    commands for each stack: then the ship can't run, because the person would not see what it pushes."""
+    planned = [x["id"] for s in ship_stacks for x in s["tickets"]]
+    if not chosen or sorted(planned) != sorted(chosen) or not all(s.get("commands") for s in ship_stacks):
+        return []
+    plan = [f"Stack {i} on {re.sub(r'^origin/', '', s['base']) or 'the base'}: " + ", then ".join(ref(x["id"]) for x in s["tickets"])
+            for i, s in enumerate(ship_stacks, 1)]
+    return plan + [""] + [cmd for s in ship_stacks for cmd in s["commands"]]
 
 
 def ticket_actions(snap: dict | None, target: dict | None, only: set[str] | None = None) -> list[str]:
@@ -326,10 +367,14 @@ def ticket_actions(snap: dict | None, target: dict | None, only: set[str] | None
 
 
 def board_action(a: screens.Action, c: screens.Context, enabled: bool) -> dict:
+    """An action as the board offers it. One the page alone offers (ship) has `confirms` too: what
+    its confirmation shows (`shown`) as a fingerprint, which the page sends back with it, so that it
+    runs only when the server still shows the same."""
     inputs = [dict(TICKETS_INPUT)] if a.id in ("start", "plan") else [dict(a.input)] if a.input else []
     return {"id": a.id, "label": _cap(a.label(c).strip()), "scope": "ticket" if a.on_ticket else "board",
             "enabled": enabled, "reason": None if enabled else a.why_not(c),
-            "confirm": a.sentence(c) if a.confirm else None, "inputs": inputs}
+            "confirm": a.sentence(c) if a.confirm else None, "inputs": inputs,
+            **({"confirms": stacking.digest(c.shown) if c.shown else None} if a.page_only else {})}
 
 
 # --- a ticket's row and target: shared by the board and by running an action ---------------------
@@ -383,14 +428,103 @@ def _job(s: dict) -> dict:
                        if s["liveness"] == "finished" else None)}
 
 
+# --- a ship job ------------------------------------------------------------------------------------
+
+def _ship_tickets(j: dict) -> list[dict]:
+    return [x for s in j["stacks"] for x in s.get("tickets") or [] if isinstance(x, dict) and x.get("id")]
+
+
+def _publishable(j: dict) -> list[str]:
+    """The tickets a ship job's commands publish: the built ones of each stack that has commands."""
+    return [str(x["id"]) for s in j["stacks"] if s.get("commands")
+            for x in s.get("tickets") or [] if isinstance(x, dict) and x.get("status") == "built"]
+
+
+def ship_job(j: dict) -> dict:
+    """A ship job (`runmodel.jobs`) as a job of the board: its two phases, Build and Push and PRs,
+    counted in tickets, and `commands`, each stack's exact publish commands, while it has them."""
+    tickets = _ship_tickets(j)
+    ids = [str(x["id"]) for x in tickets] or j["ids"]
+    built = [x for x in tickets if x.get("status") == "built"]
+    publish = _publishable(j)
+    phases = [{"name": "Build", "done": len(built), "total": len(ids)},
+              {"name": "Push and PRs", "done": sum(1 for i in publish if i in j["published"]), "total": len(publish)}]
+    total = sum(p["total"] for p in phases)
+    over = j["state"] in ("finished", "failed")
+    return {"id": j["id"], "kind": "ship", "title": f"Ship · {_plural(len(ids), 'ticket')}" if ids else "Ship · every ready ticket",
+            "state": j["state"], "startedMs": j["createdMs"], "finishedMs": j["finishedMs"],
+            "progress": {"done": sum(p["done"] for p in phases), "total": total} if total else None,
+            "needsYou": 0, "ticketIds": ids, "phases": phases,
+            "usage": {"tokens": None, "costUsd": None}, "log": j["log"][-4:],
+            "output": ({"shipped": [i for i in publish if i in j["published"]],
+                        "stopped": [str(x["id"]) for x in tickets if x.get("status") != "built"]} if over else None),
+            "commands": [list(s["commands"]) for s in j["stacks"] if s.get("commands")]}
+
+
+def _stat_line(stat) -> str:
+    lines = [line.strip() for line in str(stat or "").splitlines() if line.strip()]
+    return lines[-1] if lines else ""
+
+
+def ship_detail(j: dict, ref: Callable[[str], str]) -> str:
+    """What the person reads about a ship that did not publish everything, as the ship skill says
+    it: what stopped and why, what an agent changed after a rebase, the combine review's findings,
+    each ticket's diff size and the warnings. One line each."""
+    lines = []
+    for x in _ship_tickets(j):
+        r = x.get("ref") or ref(str(x["id"]))
+        if x.get("status") in ("stopped", "waiting"):
+            lines.append(f"{r} {x.get('status')}: {x.get('reason') or 'not built'}")
+            continue
+        if x.get("risk") == "high":
+            lines.append(f"{r} is high risk: it needs a careful review"
+                         + (f" (it changes {x['sensitive']})" if x.get("sensitive") else ""))
+        resolved = x.get("resolved") or []  # a list from this build; a ticket it did not rebase keeps its note's line
+        lines += [f"{r}: an agent {what}" for what in ([resolved] if isinstance(resolved, str) else resolved)
+                  if isinstance(what, str) and what]
+        for f in x.get("findings") or []:
+            if isinstance(f, dict):
+                at = f"{f.get('file') or ''}{':' + str(f['line']) if f.get('line') else ''}"
+                lines.append(f"{r} combine finding: {at} {f.get('issue') or ''}".rstrip())
+        if stat := _stat_line(x.get("stat")):
+            lines.append(f"{r}: {stat}")
+    return "\n".join(lines + j["warnings"])
+
+
+def ship_attention(j: dict, ref: Callable[[str], str]) -> dict | None:
+    """The needs-you item of the newest ship job: how it ended when it did not publish everything;
+    None when it needs nothing. A job the ship skill holds (waiting) is the skill's to publish: the
+    board asks nothing about it."""
+    base = {"id": f"att-ship-{j['id']}", "ticketId": None, "jobId": j["id"]}
+    if j["state"] == "stopped":
+        title = "The ship stopped"
+        why = f"Its process ended while it was at {j['phase']}. Run ship again."
+    elif j["state"] == "failed":
+        title, why = "Ship failed", j["error"] or "It failed."
+    elif j["outcome"] == "partial":
+        title = f"Ship published {len(j['published'])} of {_plural(len(_publishable(j)), 'PR')}"
+        why = "; ".join(f"{ref(f['id']) if f.get('id') else 'The stack link'}: {str(f.get('error') or '').splitlines()[0]}"
+                        for f in j["failed"]) or "Some tickets were not built."
+    elif j["outcome"] == "stopped":
+        title, why = "Ship built nothing to publish", ""
+    else:
+        return None
+    detail = "\n".join(x for x in (why, ship_detail(j, ref)) if x)
+    return {**base, "kind": "ship-failed", "title": title, "detail": detail, "sinceMs": j["finishedMs"] or j["createdMs"],
+            "actions": []}
+
+
 def board(cards: list[dict] | None, notes: list[dict] | None, stack: dict | None, snaps: list[dict],
           checks: dict[str, list[dict]], details: dict[str, dict], project: dict, now_ms: int,
-          shipped_cap: int = SHIPPED_CAP, questions: dict[str, dict] | None = None) -> dict:
+          shipped_cap: int = SHIPPED_CAP, questions: dict[str, dict] | None = None, jobs: list[dict] | None = None) -> dict:
     """The board (`board-1`). `cards` are `tickets --board`, `notes` the ship notes, `stack` the stack
     plan (each None when it could not be read), `snaps` the runs' snapshots, the newest last, and
     `checks`, `details` and `questions` the latest checks, the detail and the planner's open question
-    of the newest run's tickets that need you (`gather`)."""
+    of the newest run's tickets that need you (`gather`). `jobs` are the jobs that are not sprint runs
+    (`runmodel.jobs`), oldest first: today, ships."""
     questions = questions or {}
+    ships = [j for j in jobs or [] if j.get("kind") == "ship"]
+    newest_ship = ships[-1] if ships else None
     cards = [c for c in cards or [] if c.get("id")]
     notes = [n for n in notes or [] if n.get("id")]
     newest = snaps[-1] if snaps else None
@@ -455,7 +589,11 @@ def board(cards: list[dict] | None, notes: list[dict] | None, stack: dict | None
             below = branch_of.get(t.get("parent")) if t.get("parent") != t.get("branch") else None
             out.append({"id": tid, "branch": t.get("branch") or "", "commit": t.get("commit") or None, "below": below})
             where[tid] = (k + 1, len(members), below, re.sub(r"^origin/", "", anchor))
-        ship_stacks.append({"id": f"stack-{i + 1}", "base": anchor, "tickets": out})
+        # the push and PR commands its build will run, with placeholders for what the build fills in
+        commands = [c for c in s.get("preview") or [] if isinstance(c, str)]
+        ship_stacks.append({"id": f"stack-{i + 1}", "base": anchor, "tickets": out, "commands": commands})
+    squash = [str(x["id"]) for x in (stack.get("squash") if isinstance(stack, dict) else None) or []
+              if isinstance(x, dict) and x.get("id")]
 
     def ref(tid: str) -> str:
         return ref_of(tid, by_card, rows)
@@ -549,19 +687,40 @@ def board(cards: list[dict] | None, notes: list[dict] | None, stack: dict | None
     # The actions: the board's, and the ticket ones that apply to at least one ticket.
     ready = [t["id"] for t in tickets if t["column"] == "ready"]
     refs = " ".join(ref(i) for i in ready)
+    # The ship jobs the board shows: the newest, and any still running.
+    ship_jobs = [ship_job(j) for j in ships if j is newest_ship or j["state"] == "running"]
+    ship = ship_context(tickets, ship_stacks, squash, ship_jobs, ref)
     actions = []
     for a in screens.ACTIONS:
         if a.on_ticket:
             c = screens.Context("run", newest, None)
             actions.append(board_action(a, c, any(a.id in t["actions"] for t in tickets)))
         else:
-            c = _context(a, newest, None, ready, refs)
+            c = _context(a, newest, None, ready, refs, ship)
             actions.append(board_action(a, c, a.applies(c)))
+
+    # What the newest ship needs: unless a sprint run started after it, which is what the board is about now.
+    if newest_ship and (newest is None or newest_ship["createdMs"] >= newest["startedMs"]):
+        item = ship_attention(newest_ship, ref)
+        if item:
+            attention.insert(1 if attention and attention[0]["kind"] == "stopped" else 0, item)
 
     # The glance and the jobs.
     on_board = {t["id"]: t["column"] for t in tickets}
     waiting = [i for i in rows if on_board.get(i) in ("to-ship", "needs-you")]
-    if newest is None or (newest["liveness"] == "finished" and not waiting):
+    active = newest_ship if newest_ship and newest_ship["state"] in ("running", "waiting") else None
+    if active and (newest is None or newest["liveness"] not in LIVE or active["createdMs"] >= newest["startedMs"]):
+        job = next(j for j in ship_jobs if j["id"] == active["id"])
+        n = len(job["ticketIds"])
+        if active["state"] == "waiting":
+            headline = "Ship built · the ship skill confirms the push"
+        elif active["phase"] == "publish":
+            headline = f"Shipping · publishing {_plural(job['phases'][1]['total'], 'PR')}"
+        else:
+            headline = "Shipping · building the PR stacks" + (f" of {_plural(n, 'ticket')}" if n else "")
+        glance = {"state": active["state"], "headline": headline, "progress": job["progress"], "needsYou": len(attention),
+                  "etaMs": None, "jobId": active["id"]}
+    elif newest is None or (newest["liveness"] == "finished" and not waiting):
         n = len(ready)
         glance = {"state": "idle", "headline": f"{_plural(n, 'ticket')} ready · nothing running", "progress": None,
                   "needsYou": len(attention), "etaMs": None, "jobId": None}
@@ -580,14 +739,23 @@ def board(cards: list[dict] | None, notes: list[dict] | None, stack: dict | None
             headline = "Run finished · " + ", ".join(p for p in parts if p)
         glance = {"state": state, "headline": headline, "progress": newest["progress"], "needsYou": len(attention),
                   "etaMs": newest["estimateMs"], "jobId": newest["runId"]}
-    jobs = [_job(s) for s in snaps if s is newest or s["liveness"] in LIVE]
-    jobs.sort(key=lambda j: j["startedMs"], reverse=True)
+    jobs_out = [_job(s) for s in snaps if s is newest or s["liveness"] in LIVE] + ship_jobs
+    jobs_out.sort(key=lambda j: j["startedMs"] or 0, reverse=True)
 
     history = []
-    for s in sorted(snaps, key=lambda s: s["startedMs"], reverse=True):
+    for s in snaps:
         past = runmodel.past_run(s)
         history.append({**past, "kind": "sprint", "title": _job(s)["title"], "finishedMs": s["finishedMs"],
                         "tickets": [t["id"] for t in s["tickets"]]})
+    done = next((j for j in reversed(ships) if j["state"] in ("finished", "failed", "stopped")), None)
+    if done:  # the newest ship that ended
+        shown = ship_job(done)
+        end = done["finishedMs"] or now_ms
+        history.append({"id": done["id"], "outcome": done["outcome"] or done["state"], "startedMs": done["createdMs"],
+                        "durationMs": max(0, end - done["createdMs"]), "costUsd": None, "tickets": shown["ticketIds"],
+                        "ready": 0, "needsYou": 0, "kind": "ship", "title": shown["title"], "finishedMs": done["finishedMs"],
+                        "prs": len(shown["output"]["shipped"]) if shown["output"] else 0})
+    history.sort(key=lambda h: h["startedMs"] or 0, reverse=True)
 
     return {
         "shape": SHAPE,
@@ -596,8 +764,8 @@ def board(cards: list[dict] | None, notes: list[dict] | None, stack: dict | None
         "glance": glance,
         "tickets": tickets,
         "attention": attention,
-        "jobs": jobs,
-        "ship": {"canShip": any(t["column"] == "to-ship" for t in tickets), "stacks": ship_stacks},
+        "jobs": jobs_out,
+        "ship": {"canShip": any(t["column"] == "to-ship" for t in tickets), "stacks": ship_stacks, "squash": squash},
         "drafts": [],
         "actions": actions,
         "history": history,
@@ -628,7 +796,16 @@ def action_context(b: dict, inputs: dict, snap: dict | None, action_id: str,
     by_card = {str(c["id"]): c for c in inputs.get("cards") or [] if c.get("id")}
     rows = run_rows(snap, inputs.get("notes"))
     ref = lambda tid: ref_of(tid, by_card, rows)  # noqa: E731
-    if action.screens == screens.BOARD:
+    if action.id == "ship":
+        # The tickets to ship, and what the confirmation showed, come from the board's own lists.
+        to_ship = [t["id"] for t in b["tickets"] if t["column"] == "to-ship"]
+        not_ready = [t for t in asked if t not in to_ship]
+        if not_ready:
+            return f"{ref(not_ready[0])} is not ready to ship."
+        got = b.get("ship") or {}
+        ship = ship_context(b["tickets"], got.get("stacks") or [], got.get("squash") or [], b.get("jobs") or [], ref, asked)
+        c = _context(action, snap, None, [], "", ship)
+    elif action.screens == screens.BOARD:
         ready = [t["id"] for t in b["tickets"] if t["column"] == "ready"]
         not_ready = [t for t in asked if t not in ready]
         if not_ready:

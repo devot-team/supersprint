@@ -37,6 +37,18 @@ minor version can change configuration keys, and its entry says how to update.
   never asks the same thing twice. A live run picks the answer up itself, a stopped run resumes, and a
   finished run runs that ticket alone again (`run --resume <run> --only <id>`), leaving the other
   tickets' handoff notes as they are. The band says when an answer was sent.
+- **Ship from the board as a job.** `supersprint.py ship [ids] [--squash] [--detach]` ships the
+  ready tickets as one job. It builds the PR stacks, checks that nothing moved since the build, then
+  runs each stack's push and PR commands, stopping a stack at its first failure. It marks each
+  ticket whose pull request opened as shipped with its link and moves it to review. It writes a
+  default PR body from the template unless one was written after the build. On the board, **Ship**
+  (`u`) asks once. Its confirmation shows what `stack plan` says and the push and PR commands, with
+  the commit and the lease the build fills in. The job publishes only those: when the stacks
+  changed since the confirmation, the page or the job refuses and nothing is pushed. The job shows
+  in the strip. `stack plan` now gives
+  each stack those commands as `preview`. With `--hold` the job stops after the build, with the
+  exact commands, and `ship --publish <job>` publishes it. The ship skill calls `ship --hold`, so it
+  still shows the built commands before it asks.
 - **`supersprint.py tui`: the dashboard's screens in the terminal**, for tmux and SSH. It shows the
   same screens as `serve`, with the same keys, live. In a narrow terminal it drops cost, then tokens,
   the context bar and the model before it cuts names. It needs Textual (run it with

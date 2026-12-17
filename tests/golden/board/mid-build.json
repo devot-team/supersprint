@@ -337,9 +337,15 @@
             "commit": "c825aaa",
             "below": null
           }
+        ],
+        "commands": [
+          "git -C /w/825 push --force-with-lease=refs/heads/feat/825:<origin's tip at build> origin <built commit>:refs/heads/feat/825",
+          "git -C /w/825 branch --set-upstream-to=origin/feat/825 feat/825",
+          "gh pr create -R acme/app --head feat/825 --base main --title 'Filter runs' --body-file /s/plans/825.pr.md"
         ]
       }
-    ]
+    ],
+    "squash": []
   },
   "drafts": [],
   "actions": [
@@ -441,6 +447,16 @@
           "default": "column:ready"
         }
       ]
+    },
+    {
+      "id": "ship",
+      "label": "Ship",
+      "scope": "board",
+      "enabled": true,
+      "reason": null,
+      "confirm": "Ship #825? This builds their PR stacks, then runs the push and PR commands below; the build fills in each commit and the remote tip it read.\n\nStack 1 on main: #825\n\ngit -C /w/825 push --force-with-lease=refs/heads/feat/825:<origin's tip at build> origin <built commit>:refs/heads/feat/825\ngit -C /w/825 branch --set-upstream-to=origin/feat/825 feat/825\ngh pr create -R acme/app --head feat/825 --base main --title 'Filter runs' --body-file /s/plans/825.pr.md",
+      "inputs": [],
+      "confirms": "43e7aacb8349db1c"
     }
   ],
   "history": [

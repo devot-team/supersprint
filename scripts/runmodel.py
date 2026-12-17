@@ -1327,6 +1327,57 @@ def runs(runs_dir: Path) -> list[str]:
     return [name for _, name in sorted(found)]
 
 
+JOB_PHASES_LIVE = ("plan", "build", "publish")  # a job's process works in these; it waits for the person in `waiting`
+
+
+def jobs(runs_dir: Path, alive: Callable[[object], bool] | None = None) -> list[dict]:
+    """The jobs under `<state>/runs` that are not sprint runs: every folder with a `job.json`
+    (`runner.Job`), oldest first by when each started. A separate list from `runs()`, which they
+    never join. Each is read as {id, kind, state, phase, createdMs, finishedMs, ids, squash, stacks,
+    built, warnings, published, failed, outcome, error, log}, where `state` is running (its process
+    is alive in a working phase), stopped (the process is gone mid-phase), waiting, finished or
+    failed. A job.json that can't be read is left out."""
+    alive = alive or runner.pid_alive
+    found = []
+    try:
+        with os.scandir(runs_dir) as it:
+            entries = [e for e in it if e.is_dir()]
+    except OSError:
+        return []
+    for e in entries:
+        path = Path(e.path) / runner.JOB_FILE
+        try:
+            st = path.stat()
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError, RecursionError):
+            continue
+        if not isinstance(state, dict):
+            continue
+        phase = str(state.get("phase") or "")
+        if phase in JOB_PHASES_LIVE:
+            live = "running" if alive(state.get("pid")) else "stopped"
+        else:
+            live = {"waiting": "waiting", "failed": "failed"}.get(phase, "finished")
+        try:
+            log = (Path(e.path) / "log.txt").read_text(encoding="utf-8", errors="replace").splitlines()[-4:]
+        except OSError:
+            log = []
+        listed = lambda key: [x for x in state.get(key) or [] if isinstance(x, (dict, str))]  # noqa: E731
+        found.append({
+            "id": e.name, "kind": str(state.get("kind") or "ship"), "state": live, "phase": phase,
+            "createdMs": parse_ms(state.get("created")) or mtime_ms(st), "finishedMs": parse_ms(state.get("finished")),
+            "ids": [str(x) for x in state.get("ids") or []], "squash": state.get("squash") is True,
+            "stacks": [s for s in listed("stacks") if isinstance(s, dict)], "built": state.get("built") or None,
+            "warnings": [w for w in listed("warnings") if isinstance(w, str)],
+            "published": {str(k): str(v) for k, v in (state.get("published") or {}).items()}
+            if isinstance(state.get("published"), dict) else {},
+            "failed": [f for f in listed("failed") if isinstance(f, dict)],
+            "outcome": state.get("outcome") or None, "error": state.get("error") or None, "log": log,
+            "steps": [s for s in listed("steps") if isinstance(s, dict)],
+        })
+    return sorted(found, key=lambda j: (j["createdMs"], j["id"]))
+
+
 def snapshots(runs_dir: Path, now_ms: int, alive: Callable[[object], bool] | None = None,
               builder: Builder | None = None) -> list[dict]:
     """Every run's snapshot under `<state>/runs`, the newest last (`runs`), each with `runId` the

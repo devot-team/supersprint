@@ -422,6 +422,49 @@ class Run:
                    s.get("timeoutMinutes", 30), s.get("agentArgs", {}), s.get("planOnly", False))
 
 
+JOB_FILE = "job.json"
+
+
+class Job:
+    """A job that is not a sprint run (a ship), in its own folder under `runs/`: `job.json` holds its
+    kind and where it is, and `log.txt` what it did. It writes no run.json, so every reader that takes
+    the newest run.json for the newest run reads past it; `runmodel.jobs` reads these.
+
+    job.json: {id, kind, created, createdTs, ids, squash, hold, pid, phase (build, then publish, or
+    waiting for `ship --publish` when it holds; finished or failed), steps [{name, state, startMs, endMs, result}], stacks, built, warnings,
+    published {ticket: pr url}, failed [{cmd, error}], outcome, finished, error}."""
+
+    def __init__(self, job_dir: Path):
+        self.dir = Path(job_dir)
+        self.lock = threading.RLock()
+
+    @property
+    def id(self) -> str:
+        return self.dir.name
+
+    def state(self) -> dict:
+        path = self.dir / JOB_FILE
+        with self.lock:
+            try:
+                data = json.loads(path.read_text()) if path.is_file() else {}
+            except (OSError, ValueError):
+                data = {}
+            return data if isinstance(data, dict) else {}
+
+    def update(self, **changes) -> dict:
+        """Change some fields, atomically: a reader never sees half a file. The new state."""
+        with self.lock:
+            state = {**self.state(), **changes}
+            tmp = self.dir / (JOB_FILE + ".tmp")
+            tmp.write_text(json.dumps(state, indent=2))
+            tmp.replace(self.dir / JOB_FILE)
+            return state
+
+    def log(self, message: str) -> None:
+        with self.lock, open(self.dir / "log.txt", "a") as f:
+            f.write(f"{now()} {message}\n")
+
+
 class Heartbeat:
     """While the loop runs, a background thread rewrites `heartbeat.json` in the run folder every
     `interval` seconds, whatever the agents are doing. It is its own file, so it never races the

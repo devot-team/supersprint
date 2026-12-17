@@ -1,0 +1,80 @@
+{
+  "about": "after the run finished, the ship skill built #825 and #824 into one stack as a held ship job (an agent resolved a conflict in #824, and its combine review found one thing); it waits for the skill to publish it",
+  "from": "ready-to-ship",
+  "jobs": [
+    {
+      "id": "ship-20261027-114830",
+      "mtime": "2026-10-27T11:49:30",
+      "log": [
+        "2026-10-27T11:48:30 ship ship-20261027-114830: every ready ticket",
+        "2026-10-27T11:48:30 building the PR stacks",
+        "2026-10-27T11:49:30 built: confirm the push to publish"
+      ],
+      "job": {
+        "kind": "ship",
+        "created": "2026-10-27T11:48:30",
+        "createdTs": 1793101710.0,
+        "ids": [],
+        "squash": false,
+        "hold": true,
+        "pid": 5151,
+        "phase": "waiting",
+        "steps": [
+          {"name": "build", "state": "done", "startMs": 1793101710000, "endMs": 1793101770000, "result": "2 built"}
+        ],
+        "published": {},
+        "failed": [],
+        "mode": "sprint",
+        "link": false,
+        "warnings": [
+          "`gh stack` is not installed: the PRs are chained, but GitHub gets no stack (gh extension install github/gh-stack)"
+        ],
+        "built": "/s/runs/ship-20261027-114830/built.json",
+        "stacks": [
+          {
+            "anchor": {"kind": "trunk", "branch": "main", "prs": []},
+            "link": false,
+            "stoppedAt": null,
+            "commands": [
+              "git -C /w/825 push --force-with-lease=refs/heads/feat/825: origin c825ccc:refs/heads/feat/825",
+              "git -C /w/825 branch --set-upstream-to=origin/feat/825 feat/825",
+              "gh pr create -R acme/app --head feat/825 --base main --title 'Filter runs' --body-file /s/plans/825.pr.md",
+              "git -C /w/824 push --force-with-lease=refs/heads/feat/824: origin c824ddd:refs/heads/feat/824",
+              "git -C /w/824 branch --set-upstream-to=origin/feat/824 feat/824",
+              "gh pr create -R acme/app --head feat/824 --base feat/825 --title 'Show runs without their payload' --body-file /s/plans/824.pr.md"
+            ],
+            "publish": [
+              {"id": "825", "kind": "push", "cmd": "git -C /w/825 push --force-with-lease=refs/heads/feat/825: origin c825ccc:refs/heads/feat/825"},
+              {"id": "825", "kind": "upstream", "cmd": "git -C /w/825 branch --set-upstream-to=origin/feat/825 feat/825"},
+              {"id": "825", "kind": "pr-create", "cmd": "gh pr create -R acme/app --head feat/825 --base main --title 'Filter runs' --body-file /s/plans/825.pr.md"},
+              {"id": "824", "kind": "push", "cmd": "git -C /w/824 push --force-with-lease=refs/heads/feat/824: origin c824ddd:refs/heads/feat/824"},
+              {"id": "824", "kind": "upstream", "cmd": "git -C /w/824 branch --set-upstream-to=origin/feat/824 feat/824"},
+              {"id": "824", "kind": "pr-create", "cmd": "gh pr create -R acme/app --head feat/824 --base feat/825 --title 'Show runs without their payload' --body-file /s/plans/824.pr.md"}
+            ],
+            "tickets": [
+              {
+                "ref": "#825", "id": "825", "title": "Filter runs", "branch": "feat/825", "base": "main", "parent": "main",
+                "worktree": "/w/825", "risk": "normal", "path": "/s/handoffs/825.md", "rebase": true, "status": "built",
+                "rebased": true, "resolved": [], "checks": [], "findings": [], "commit": "c825ccc",
+                "stat": " runs.ts | 12 ++++++++----\n 1 file changed, 8 insertions(+), 4 deletions(-)"
+              },
+              {
+                "ref": "#824", "id": "824", "title": "Show runs without reading their payload", "branch": "feat/824",
+                "base": "feat/825", "parent": "feat/825", "worktree": "/w/824", "risk": "high", "path": "/s/handoffs/824.md",
+                "rebase": true, "status": "built", "rebased": true,
+                "resolved": ["resolved the conflicts in runs.ts with feat/825"],
+                "checks": [{"cmd": "python3 -m unittest discover -s tests", "ok": true, "tail": ""}],
+                "findings": [
+                  {"severity": "major", "file": "runs.ts", "line": 30, "issue": "The filter is no longer applied to archived runs.",
+                   "evidence": "the combine kept only one side of the condition", "fix": null, "introduced": true, "class": "combine"}
+                ],
+                "commit": "c824ddd",
+                "stat": " api.ts  |  4 ++--\n runs.ts | 20 +++++++++++++-------\n 2 files changed, 15 insertions(+), 9 deletions(-)"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

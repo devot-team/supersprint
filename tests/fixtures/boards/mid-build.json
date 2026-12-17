@@ -116,6 +116,11 @@
           "prs": []
         },
         "link": false,
+        "preview": [
+          "git -C /w/825 push --force-with-lease=refs/heads/feat/825:<origin's tip at build> origin <built commit>:refs/heads/feat/825",
+          "git -C /w/825 branch --set-upstream-to=origin/feat/825 feat/825",
+          "gh pr create -R acme/app --head feat/825 --base main --title 'Filter runs' --body-file /s/plans/825.pr.md"
+        ],
         "tickets": [
           {
             "id": "825",

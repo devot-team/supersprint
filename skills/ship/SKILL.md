@@ -11,6 +11,11 @@ The loop leaves each ready ticket staged, or committed locally on its branch whe
 `commitAtHandoff` is on. Nothing is pushed. This skill builds the pull request stacks locally,
 then shows the user the exact push and PR commands and asks one time.
 
+It runs the same `ship` command as the dashboard's Ship button, with `--hold`. The board shows
+the stack plan and its commands, and one confirmation builds and publishes. Here, `ship --hold`
+builds the stacks as a ship job and waits, so that you can show the user the built commands.
+Then `ship --publish <job>` publishes what that job built. Both paths run the same steps.
+
 The CLI is `scripts/supersprint.py` in this plugin, two directories above this file:
 `AL="python3 <plugin root>/scripts/supersprint.py"`.
 
@@ -28,10 +33,13 @@ $AL show-config                # repo, pr.template, pr.ticketLine, pr.draft, dir
 $AL stack plan [ids...]        # the ids the user gave, else every ready ticket; changes nothing
 ```
 
+Each stack's `preview` in the plan is for the dashboard's confirmation. Don't show it or run it:
+the commands you show come from the build.
+
 A handoff note's `base:` is what the loop wrote. Ship reads where each branch sits now from git,
 because the user may have rebased a ticket onto another branch since. When the two differ, ship
 uses git, and `warnings` says so ("its handoff says base `main`, but its branch sits on …").
-Report that line. `stack build` then corrects the note. Do not ask the user to edit the note.
+Report that line. `ship` then corrects the note. Do not ask the user to edit the note.
 
 If `squash` in its output lists tickets, warn the user before anything changes, for each one:
 "<ref> has <commits> commits in its worktree. To go into the PR stack, supersprint squashes them
@@ -40,14 +48,16 @@ body)." Ask once whether to continue. If yes, add `--squash` below. If no, leave
 of the ids.
 
 ```bash
-$AL stack build [ids...] [--squash]
+$AL ship [ids...] [--squash] --hold
 ```
 
-`stack build` changes only local branches. It commits each staged ticket with its handoff commit
-message, and in `sprint` mode it rebases each ticket, in its own worktree, onto the ticket below
-it. Each ticket is one commit, so its rebase stops at most once. A conflict goes to one resolve
-agent. Then the checks run, and when an agent changed code, one read-only combine review checks
-that neither ticket's behaviour was dropped or changed. This can take a few minutes. It prints:
+`ship --hold` builds the stacks as a ship job in a new `runs/ship-<time>` folder, and prints what
+`stack build` prints plus `job`, its id. Keep that id for step 4. It changes only local
+branches. It commits each staged ticket with its handoff commit message, and in `sprint` mode
+it rebases each ticket, in its own worktree, onto the ticket below it. Each ticket is one commit,
+so its rebase stops at most once. A conflict goes to one resolve agent. Then the checks run, and
+when an agent changed code, one read-only combine review checks that neither ticket's behaviour
+was dropped or changed. This can take a few minutes. It prints:
 
 - `warnings`: report them (for example, `gh stack` is not installed, so the PRs are chained
   without a stack on GitHub).
@@ -63,9 +73,10 @@ that neither ticket's behaviour was dropped or changed. This can take a few minu
   - `waiting`: above a stopped ticket. It is published when that ticket is fixed.
 - `built`: the file recording each built ticket's commit. `commands` push exactly those commits.
 
-A build holds only while its tickets stay as built. Any change in a ticket worktree after
-`stack build` (rebase, amend, fix, an edited lower branch) means **rebuild**: publish nothing and
-run ship again from "1. Build the stacks".
+A build holds only while its tickets stay as built. Any change in a ticket worktree after the
+build (rebase, amend, fix, an edited lower branch) means **rebuild**: publish nothing and run ship
+again from "1. Build the stacks". Only the newest ship job can be published, so a new build
+replaces the one before it.
 
 When a ticket stopped, give the user its `reason`, which names the commands, and say what to do
 in its `worktree`:
@@ -100,11 +111,16 @@ combine review again. Nothing in the stack is published until the stopped ticket
 
 Tell the user, in plain text and with no commands: "Nothing is published while a ticket is
 stopped. If you want the tickets below it in PRs now, say so and I'll build and publish only
-those." If the user says yes, run `$AL stack build` for the ids of the tickets below the stop,
-in this same chat, and continue with Prepare, Ask and Ship for those. Never print or run push or
+those." If the user says yes, run `$AL ship --hold` for the ids of the tickets below the stop, in this
+same chat, and continue with Prepare, Ask and Ship for that new job. Never print or run push or
 `gh` commands for a stopped stack, and never offer to publish without the user saying yes.
 
 ## 2. Prepare
+
+This step is optional. When the job publishes, it writes a default body for each new pull request
+from the handoff note, following steps 1 to 4 below. A body you write here, after the build
+started, is kept instead. Write one when the repository has PR conventions that the default body
+can't follow (step 5).
 
 For each built ticket, read its handoff note (`path`) and write its PR body to
 `<dir>/plans/<id>.pr.md`, the file its `gh pr create` command reads:
@@ -139,25 +155,31 @@ review findings** and **Pre-existing issues** (offer to make tickets for them). 
 `commands` exactly.
 
 Ask the user one time: publish these stacks? When the user wants to leave tickets out, run
-`$AL stack build <the other ids>` again and ask again: the tickets above a left-out one move.
+`$AL ship <the other ids> --hold` again and ask again: the tickets above a left-out one move.
 
 ## 4. Ship
 
-First check that no built ticket, or the branch below it, moved:
-
 ```bash
-$AL stack verify <built>       # the `built` file of the build the user approved
+$AL ship --publish <job>       # the job of the build the user approved
 ```
 
-It prints `ok`, or what moved and exits non-zero: then tell the user and rebuild.
+It does the rest, and you run nothing else by hand:
 
-Then run each stack's `commands` in order. If a command fails, stop that stack and report it; a
-push rejected as `stale info` means the remote moved: rebuild. When a ticket's PR is open, run:
+1. It checks that no built ticket, or the branch below it, moved since the build (`stack verify`).
+2. It runs each stack's `commands` in order, stopping a stack at its first failure while the other
+   stacks go on.
+3. For each pull request that opened, it marks the ticket shipped with its link and moves it to
+   the review column.
 
-```bash
-$AL mark <id> shipped --pr <pr url>
-$AL move <id> review
-```
+It prints `outcome` (`shipped`, `partial` or `failed`), each stack's tickets with their `pr`
+links, `failed` (the command that stopped a stack and its error) and `warnings` (a note it could
+not mark, a ticket it could not move).
+
+Rebuild when it refuses:
+
+- a branch moved since the build (it lists what moved and pushes nothing);
+- the job is not the newest ship;
+- a push is rejected as `stale info`, which means the remote moved.
 
 Report the PR links. The user reviews and merges. Tell the user, in one line: when a branch of the
 stack changes, keep the stack in one straight line with **Rebase stack** on GitHub, or remove the

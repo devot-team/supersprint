@@ -418,7 +418,7 @@ class Handler(BaseHTTPRequestHandler):
                     tab.seq += 1
                 answer = {"seq": tab.seq, **tab.session.payload()}
             return self._json(answer)
-        action, tickets, given = body.get("action"), body.get("tickets"), body.get("input")
+        action, tickets, given, confirms = body.get("action"), body.get("tickets"), body.get("input"), body.get("confirms")
         if not isinstance(action, str) or not action or len(action) > MAX_ID:
             return self._refuse(400, "An action is named by its id")
         if tickets is not None and not (isinstance(tickets, list) and len(tickets) <= MAX_TICKETS and all(
@@ -427,9 +427,11 @@ class Handler(BaseHTTPRequestHandler):
         if given not in (None, {}) and not (isinstance(given, dict) and set(given) == {"answer"} and isinstance(
                 given["answer"], str) and len(given["answer"]) <= boardview.MAX_ANSWER):
             return self._refuse(400, "The only input is a short answer")
+        if confirms is not None and not (isinstance(confirms, str) and len(confirms) <= MAX_ID):
+            return self._refuse(400, "What the confirmation showed is a short fingerprint")
         with tab.lock:  # only this tab's: a `run` may take minutes, and the other tabs go on
             before = tab.state_json()
-            code, answer = tab.session.act(action, tickets or [], given or None)
+            code, answer = tab.session.act(action, tickets or [], given or None, confirms)
             if tab.state_json() != before:
                 tab.seq += 1
             answer = {"seq": tab.seq, **answer}

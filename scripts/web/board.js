@@ -12,6 +12,9 @@
 //
 // A planner's question is answered in the needs-you band: a button per option and a text field. The
 // answer is the one input sent to /act ({answer: text}), after the sheet quotes it.
+//
+// Ship runs as a job: it builds the PR stacks of every ticket to ship, then opens their pull
+// requests. Its sheet shows the stack plan and the exact commands, and confirming once runs them.
 
 'use strict'
 
@@ -37,6 +40,7 @@ const KEYS = {
   plan: 'p',
   build: 'b',
   answer: 'a',
+  ship: 'u',
 }
 const NAV = [
   ['j / ↓', 'Next card'],
@@ -198,11 +202,17 @@ function press(actionId, ticketId) {
   if (textInput(action)) return focusReply(ticketId) // it needs the text first: the field has it
   if (busy) return toast({ text: 'The last action is still running.', tone: 'warning' })
   const tickets = ticketsFor(action, ticketId)
-  ask(sentence(action, tickets), labelOf(action), () => act(action, tickets))
+  // A question followed by a blank line and more (ship: the stack plan and its commands) shows the rest as is.
+  const text = sentence(action, tickets)
+  const cut = text.indexOf('\n\n')
+  ask(cut < 0 ? text : text.slice(0, cut), labelOf(action), () => act(action, tickets), cut < 0 ? '' : text.slice(cut + 2))
 }
 
-function ask(text, ok, run) {
+// The sheet: the question, and under it, when there is one, what it will run exactly.
+function ask(text, ok, run, detail = '') {
   $('confirm-text').textContent = text
+  $('confirm-detail').textContent = detail
+  $('confirm-detail').hidden = !detail
   $('confirm-ok').textContent = ok
   confirmed = run
   $('confirm').returnValue = ''
@@ -251,7 +261,9 @@ async function act(action, tickets, input) {
   busy = true
   drawActions()
   toast({ text: `${action.label}…`, tone: 'dim' }, true)
-  const answer = await send('/act', input ? { action: action.id, tickets, input } : { action: action.id, tickets })
+  // ship: what its sheet showed, so that the server runs it only if it still shows the same
+  const body = action.confirms ? { action: action.id, tickets, confirms: action.confirms } : { action: action.id, tickets }
+  const answer = await send('/act', input ? { ...body, input } : body)
   busy = false
   if (answer.data && answer.data.board) apply(answer.data, true)
   const notice = answer.data && answer.data.notice
