@@ -751,7 +751,7 @@ class HelpTest(ActBase):
                 self.assertRegex(a.why_not(c), r"^[A-Z].*\.$", a.id)
 
     def test_every_action_is_offered_with_its_key_where_it_applies_and_nothing_else_is(self):
-        keyed = [a for a in screens.ACTIONS if a.input is None and not a.page_only]  # text, or the board page only
+        keyed = [a for a in screens.ACTIONS if not a.inputs and not a.page_only and a.screens != screens.PAGE]  # text, or the board page only
         self.assertEqual(set(self.CASES), {a.id for a in keyed})
         keys = {a.key for a in keyed}
         for a in keyed:
@@ -780,9 +780,48 @@ class HelpTest(ActBase):
                 self.move_to(s, focus)
             self.assertFalse(set(page) & set(s.offered()))
 
+    def test_the_board_pages_own_actions_are_never_offered_on_a_screen(self):
+        page = [a for a in screens.ACTIONS if a.screens == screens.PAGE]
+        self.assertEqual([a.id for a in page], ["new-ticket", "move-to-ready", "move-to-backlog"])
+        for case, alive, place, focus in self.CASES.values():
+            self.alive = alive
+            s = self.session(case())
+            s.press(place)
+            if focus:
+                self.move_to(s, focus)
+            self.assertFalse({a.id for a in page} & {a.id for a in s.offered()})
+
+    def test_a_new_ticket_and_a_move_run_their_commands(self):
+        new = next(a for a in screens.ACTIONS if a.id == "new-ticket")
+        tracker = {"kind": "file", "create": None, "backlog": "Backlog"}
+        c = screens.Context("page", None, None, tracker=tracker,
+                            typed={"title": "-Fix it", "description": "## Why\nIt breaks.", "labels": ["bug", "ui"]})
+        self.assertTrue(new.applies(c))
+        self.assertEqual(new.argv(c), ["create", "--title=-Fix it", "--desc=## Why\nIt breaks.", "--label=bug", "--label=ui"])
+        self.assertEqual(new.sentence(c), "Add “-Fix it” to the Backlog?")
+        self.assertEqual(new.done(c, '{"id": "BRD-9", "ref": "BRD-9", "column": "Backlog"}\n'), "Added BRD-9 to the Backlog")
+        for t, why in ((None, "The tracker is not read yet."),
+                       ({"kind": "trello", "create": "The Trello tracker can't add tickets from the board yet.", "backlog": None},
+                        "The Trello tracker can't add tickets from the board yet."),
+                       ({"kind": "jira", "create": None, "backlog": None}, "Set tracker.columns.backlog in the config.")):
+            c = screens.Context("page", None, None, tracker=t)
+            self.assertFalse(new.applies(c))
+            self.assertEqual(new.why_not(c), why)
+        ready, back = (next(a for a in screens.ACTIONS if a.id == i) for i in ("move-to-ready", "move-to-backlog"))
+        card = {"id": "902", "ref": "#902", "column": "backlog"}
+        c = screens.Context("page", None, card, tracker=tracker)
+        self.assertEqual((ready.applies(c), back.applies(c)), (True, False))
+        self.assertEqual(ready.argv(c), ["move", "902", "ready"])
+        self.assertEqual(ready.sentence(c), "Move #902 to Ready? The next sprint can start it.")
+        c = screens.Context("page", None, {**card, "column": "ready"}, tracker=tracker)
+        self.assertEqual((ready.applies(c), back.applies(c)), (False, True))
+        self.assertEqual(back.argv(c), ["move", "902", "backlog"])
+        self.assertFalse(back.applies(screens.Context("page", None, {**card, "column": "ready"}, tracker={**tracker, "backlog": None})))
+        self.assertFalse(ready.applies(screens.Context("run", {"runId": "r", "liveness": "finished"}, card, tracker=tracker)))
+
     def test_an_action_that_takes_text_is_never_offered_on_a_key(self):
         answer = next(a for a in screens.ACTIONS if a.id == "answer")
-        self.assertEqual(answer.input, {"name": "answer", "kind": "text", "placeholder": "Your answer"})
+        self.assertEqual(answer.inputs, ({"name": "answer", "kind": "text", "placeholder": "Your answer", "required": True},))
         snap = {"runId": "r1", "liveness": "finished"}
         target = {"id": "828", "ref": "#828", "status": "needs-human", "why": "Keep it?", "question": True, "answered": False}
         self.assertTrue(answer.applies(screens.Context("run", snap, target)))

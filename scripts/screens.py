@@ -767,7 +767,9 @@ class Context:
     """What an action reads: the screen shown (run, ticket, agent, board, runs or ship), the shown run's
     snapshot, the ticket an action on a ticket is for (the open one, else the focused row's), and on
     the Board the tickets chosen (the selected ones, else the focused card) with their refs, and what the
-    person typed for an action that takes text (the board's answer to a planner)."""
+    person typed for an action that takes text: `given` for the board's answer to a planner, `typed`
+    by input name for the rest (a new ticket's title, description and labels). On the board page,
+    `tracker` is what the board knows of the tracker ({kind, create, backlog}: `board --inputs`)."""
     screen: str
     snap: dict | None
     target: dict | None
@@ -777,6 +779,8 @@ class Context:
     squash: tuple[str, ...] = ()  # of the chosen tickets, those the person agreed to squash into one commit
     shown: tuple[str, ...] = ()  # what a ship's confirmation shows: the stack plan and its commands, one per line
     confirmed: tuple[str, ...] = ()  # each shown stack's commands as a fingerprint: the ship publishes only those
+    typed: dict | None = None  # what the person typed, by input name
+    tracker: dict | None = None  # the board page's tracker: {kind, create, backlog}
 
 
 @dataclass(frozen=True)
@@ -794,9 +798,9 @@ class Action:
     # runs, and why it can't run here. Both are safe to call when the action does not apply.
     sentence: Callable[[Context], str] | None = None
     why_not: Callable[[Context], str] | None = None
-    # What the person types for it ({name, kind, placeholder}), or None. An action that takes text runs
-    # only from the board, which has the field: the screens never offer it on a key.
-    input: dict | None = None
+    # What the person types for it, each {name, kind, placeholder?, required?}. An action that takes
+    # text runs only from the board, which has the fields: the screens never offer it on a key.
+    inputs: tuple[dict, ...] = ()
     # Offered only on the board page, whose confirmation shows what the person must see first (a
     # ship's stack plan and commands); the screens and the TUI keep their own way (the Ship screen's
     # request).
@@ -825,6 +829,44 @@ def _handoff_failed(t: dict) -> bool:
 
 
 BOARD = frozenset({"board"})
+# The board page's own screen: no screen of the panel, the screens page or the TUI is it, so its
+# actions (a new ticket, a move between Backlog and Ready) are offered on the board page alone.
+PAGE = frozenset({"page"})
+
+
+def _tracker_why(c: Context) -> str:
+    """Why the board can't add a ticket, or ''."""
+    t = c.tracker
+    if not t:
+        return "The tracker is not read yet."
+    if t.get("create"):
+        return str(t["create"])
+    if not t.get("backlog"):
+        return "Set tracker.columns.backlog in the config."
+    return ""
+
+
+def _title(c: Context) -> str:
+    return str((c.typed or {}).get("title") or "").strip()
+
+
+def _new_ticket_argv(c: Context) -> list[str]:
+    typed = c.typed or {}
+    # `--name=value`, so that text starting with "-" is never read as a flag
+    return ["create", f"--title={_title(c)}", f"--desc={typed.get('description') or ''}",
+            *[f"--label={label}" for label in typed.get("labels") or []]]
+
+
+def _created(out: str) -> str:
+    try:
+        got = json.loads(out.strip().splitlines()[-1])
+        return f"Added {got['ref']} to the {got['column']}"
+    except (ValueError, IndexError, KeyError, TypeError):
+        return out.strip() or "Added the ticket"
+
+
+def _column(c: Context) -> str:
+    return (c.target or {}).get("column") or ""
 
 ACTIONS: tuple[Action, ...] = (
     Action("stop-run", "x", RUN_SCREENS, False,
@@ -887,7 +929,7 @@ ACTIONS: tuple[Action, ...] = (
            sentence=lambda c: f"Send this answer to {_ref(c)}'s planner? It plans the ticket again with it"
                               + ("; the run resumes." if c.snap and c.snap["liveness"] == "stopped" else "."),
            why_not=lambda c: "Only a planner's question can be answered.",
-           input={"name": "answer", "kind": "text", "placeholder": "Your answer"}),
+           inputs=({"name": "answer", "kind": "text", "placeholder": "Your answer", "required": True},)),
     # the sprint skill's own command: `run <ids> --detach`
     Action("start", "g", BOARD, False,
            when=lambda c: bool(c.chosen),
@@ -923,6 +965,36 @@ ACTIONS: tuple[Action, ...] = (
            why_not=lambda c: ("A ship is already running." if c.target else "Nothing is ready to ship." if not c.chosen
                               else "The stack plan's commands for these tickets could not be read, so there is nothing to confirm."),
            page_only=True),
+    # The tracker's `create` (`supersprint.py create`): a new ticket in the backlog column.
+    Action("new-ticket", "n", PAGE, False,
+           when=lambda c: not _tracker_why(c),
+           label=lambda c: "new ticket",
+           confirm=lambda c: "press n again to add the ticket",
+           argv=_new_ticket_argv,
+           done=lambda c, out: _created(out),
+           sentence=lambda c: f"Add “{_title(c) or 'the ticket'}” to the {(c.tracker or {}).get('backlog') or 'Backlog'}?",
+           why_not=lambda c: _tracker_why(c) or "The ticket can't be added now.",
+           inputs=({"name": "title", "kind": "text", "placeholder": "Title", "required": True},
+                   {"name": "description", "kind": "markdown", "placeholder": "Why, and what to build"},
+                   {"name": "labels", "kind": "labels", "placeholder": "Labels"})),
+    # Choosing what the next sprint takes: the target is the board's ticket ({id, ref, column}).
+    Action("move-to-ready", "]", PAGE, True,
+           when=lambda c: _column(c) == "backlog",
+           label=lambda c: f"move {_ref(c)} to Ready",
+           confirm=lambda c: f"press ] again to move {_ref(c)} to Ready",
+           argv=lambda c: ["move", c.target["id"], "ready"],
+           done=lambda c, out: f"Moved {_ref(c)} to Ready",
+           sentence=lambda c: f"Move {_ref(c)} to Ready? The next sprint can start it.",
+           why_not=lambda c: "Only a ticket in the Backlog can move to Ready."),
+    Action("move-to-backlog", "[", PAGE, True,
+           when=lambda c: _column(c) == "ready" and bool((c.tracker or {}).get("backlog")),
+           label=lambda c: f"move {_ref(c)} to the Backlog",
+           confirm=lambda c: f"press [ again to move {_ref(c)} to the Backlog",
+           argv=lambda c: ["move", c.target["id"], "backlog"],
+           done=lambda c, out: f"Moved {_ref(c)} to the Backlog",
+           sentence=lambda c: f"Move {_ref(c)} to the Backlog? The next sprint leaves it.",
+           why_not=lambda c: ("Only a ready ticket that is not running can move to the Backlog."
+                              if (c.tracker or {}).get("backlog") else "Set tracker.columns.backlog in the config.")),
 )
 
 
@@ -1157,7 +1229,7 @@ class Session:
     def offered(self) -> list[Action]:
         """The actions that apply to what is shown and focused."""
         c = self._context()
-        return [a for a in ACTIONS if a.input is None and not a.page_only and a.applies(c)]
+        return [a for a in ACTIONS if not a.inputs and not a.page_only and a.applies(c)]
 
     @staticmethod
     def _aim(c: Context) -> str | None:

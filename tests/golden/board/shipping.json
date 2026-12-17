@@ -13,7 +13,12 @@
     },
     "checks": [
       "python3 -m unittest discover -s tests"
-    ]
+    ],
+    "tracker": {
+      "kind": "file",
+      "create": null,
+      "backlog": "Backlog"
+    }
   },
   "glance": {
     "state": "waiting",
@@ -36,7 +41,9 @@
       "description": "",
       "column": "ready",
       "statusLine": "Deferred · overlaps #824 on runs.ts",
-      "actions": [],
+      "actions": [
+        "move-to-backlog"
+      ],
       "attention": null,
       "run": {
         "jobId": "20261027-113232",
@@ -68,7 +75,9 @@
       "description": "",
       "column": "ready",
       "statusLine": "Deferred · overlaps #824 on runs.ts",
-      "actions": [],
+      "actions": [
+        "move-to-backlog"
+      ],
       "attention": null,
       "run": {
         "jobId": "20261027-113232",
@@ -106,7 +115,9 @@
       "description": "",
       "column": "ready",
       "statusLine": "",
-      "actions": [],
+      "actions": [
+        "move-to-backlog"
+      ],
       "attention": null,
       "run": null,
       "findings": [],
@@ -505,7 +516,8 @@
         {
           "name": "answer",
           "kind": "text",
-          "placeholder": "Your answer"
+          "placeholder": "Your answer",
+          "required": true
         }
       ]
     },
@@ -548,6 +560,50 @@
       "confirm": "Ship #825 #824? This builds their PR stacks, then runs the push and PR commands below; the build fills in each commit and the remote tip it read.\n\nStack 1 on main: #825, then #824\n\ngit -C /w/825 push --force-with-lease=refs/heads/feat/825:<origin's tip at build> origin <built commit>:refs/heads/feat/825\ngit -C /w/825 branch --set-upstream-to=origin/feat/825 feat/825\ngh pr create -R acme/app --head feat/825 --base main --title 'Filter runs' --body-file /s/plans/825.pr.md\ngit -C /w/824 push --force-with-lease=refs/heads/feat/824:<origin's tip at build> origin <built commit>:refs/heads/feat/824\ngit -C /w/824 branch --set-upstream-to=origin/feat/824 feat/824\ngh pr create -R acme/app --head feat/824 --base feat/825 --title 'Show runs without their payload' --body-file /s/plans/824.pr.md",
       "inputs": [],
       "confirms": "b101fa71a36c87af"
+    },
+    {
+      "id": "new-ticket",
+      "label": "New ticket",
+      "scope": "board",
+      "enabled": true,
+      "reason": null,
+      "confirm": "Add “the ticket” to the Backlog?",
+      "inputs": [
+        {
+          "name": "title",
+          "kind": "text",
+          "placeholder": "Title",
+          "required": true
+        },
+        {
+          "name": "description",
+          "kind": "markdown",
+          "placeholder": "Why, and what to build"
+        },
+        {
+          "name": "labels",
+          "kind": "labels",
+          "placeholder": "Labels"
+        }
+      ]
+    },
+    {
+      "id": "move-to-ready",
+      "label": "Move the ticket to Ready",
+      "scope": "ticket",
+      "enabled": false,
+      "reason": "Only a ticket in the Backlog can move to Ready.",
+      "confirm": "Move the ticket to Ready? The next sprint can start it.",
+      "inputs": []
+    },
+    {
+      "id": "move-to-backlog",
+      "label": "Move the ticket to the Backlog",
+      "scope": "ticket",
+      "enabled": true,
+      "reason": null,
+      "confirm": "Move the ticket to the Backlog? The next sprint leaves it.",
+      "inputs": []
     }
   ],
   "history": [

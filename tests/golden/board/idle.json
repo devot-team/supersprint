@@ -13,7 +13,12 @@
     },
     "checks": [
       "python3 -m unittest discover -s tests"
-    ]
+    ],
+    "tracker": {
+      "kind": "file",
+      "create": null,
+      "backlog": "Backlog"
+    }
   },
   "glance": {
     "state": "idle",
@@ -33,7 +38,9 @@
       "description": "Move runs older than 90 days.",
       "column": "backlog",
       "statusLine": "",
-      "actions": [],
+      "actions": [
+        "move-to-ready"
+      ],
       "attention": null,
       "run": null,
       "findings": [],
@@ -48,7 +55,9 @@
       "description": "",
       "column": "backlog",
       "statusLine": "",
-      "actions": [],
+      "actions": [
+        "move-to-ready"
+      ],
       "attention": null,
       "run": null,
       "findings": [],
@@ -65,7 +74,9 @@
       "description": "## Why\nBig runs are slow to open.",
       "column": "ready",
       "statusLine": "",
-      "actions": [],
+      "actions": [
+        "move-to-backlog"
+      ],
       "attention": null,
       "run": null,
       "findings": [],
@@ -82,7 +93,9 @@
       "description": "",
       "column": "ready",
       "statusLine": "After #900",
-      "actions": [],
+      "actions": [
+        "move-to-backlog"
+      ],
       "attention": null,
       "run": null,
       "findings": [],
@@ -225,7 +238,8 @@
         {
           "name": "answer",
           "kind": "text",
-          "placeholder": "Your answer"
+          "placeholder": "Your answer",
+          "required": true
         }
       ]
     },
@@ -268,6 +282,50 @@
       "confirm": "Ship the tickets to ship? This builds their PR stacks, then runs the push and PR commands below; the build fills in each commit and the remote tip it read.",
       "inputs": [],
       "confirms": null
+    },
+    {
+      "id": "new-ticket",
+      "label": "New ticket",
+      "scope": "board",
+      "enabled": true,
+      "reason": null,
+      "confirm": "Add “the ticket” to the Backlog?",
+      "inputs": [
+        {
+          "name": "title",
+          "kind": "text",
+          "placeholder": "Title",
+          "required": true
+        },
+        {
+          "name": "description",
+          "kind": "markdown",
+          "placeholder": "Why, and what to build"
+        },
+        {
+          "name": "labels",
+          "kind": "labels",
+          "placeholder": "Labels"
+        }
+      ]
+    },
+    {
+      "id": "move-to-ready",
+      "label": "Move the ticket to Ready",
+      "scope": "ticket",
+      "enabled": true,
+      "reason": null,
+      "confirm": "Move the ticket to Ready? The next sprint can start it.",
+      "inputs": []
+    },
+    {
+      "id": "move-to-backlog",
+      "label": "Move the ticket to the Backlog",
+      "scope": "ticket",
+      "enabled": true,
+      "reason": null,
+      "confirm": "Move the ticket to the Backlog? The next sprint leaves it.",
+      "inputs": []
     }
   ],
   "history": [],

@@ -49,6 +49,17 @@ minor version can change configuration keys, and its entry says how to update.
   each stack those commands as `preview`. With `--hold` the job stops after the build, with the
   exact commands, and `ship --publish <job>` publishes it. The ship skill calls `ship --hold`, so it
   still shows the built commands before it asks.
+- **New ticket and Move on the board.** `supersprint.py create --title=T [--desc=D] [--label L]...
+  [--blocker ID]...` adds a ticket to the tracker's backlog column and prints `{id, ref, column}` as
+  one JSON line. The file tracker supports it first: a new ticket takes `tracker.idPrefix` if set,
+  else the prefix of the file's last ticket, numbered one past the highest with that prefix, and the
+  file is written whole each time. On the board, **New ticket** (`n`) opens a form for the title,
+  description and labels, asks once, and opens the new ticket's drawer; on GitHub, Jira and Trello
+  it is disabled with the reason. A Backlog card moves to Ready (`]`) and a Ready card to the
+  Backlog (`[`), from its drawer or the buttons it shows on hover, through `move`.
+- **`tracker.columns.backlog`** names the column new tickets go to and `move <id> backlog` moves to.
+  The file tracker defaults to `Backlog`; the other trackers have no default, so New ticket and
+  moving to the backlog stay off until it is set.
 - **`supersprint.py tui`: the dashboard's screens in the terminal**, for tmux and SSH. It shows the
   same screens as `serve`, with the same keys, live. In a narrow terminal it drops cost, then tokens,
   the context bar and the model before it cuts names. It needs Textual (run it with

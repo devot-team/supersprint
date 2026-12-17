@@ -197,7 +197,7 @@ class AttentionTest(Base):
         self.assertIn("answer", item["actions"])
         answer = self.action(b, "answer")
         self.assertEqual((answer["enabled"], answer["inputs"]),
-                         (True, [{"name": "answer", "kind": "text", "placeholder": "Your answer"}]))
+                         (True, [{"name": "answer", "kind": "text", "placeholder": "Your answer", "required": True}]))
 
     def test_an_answered_question_says_so_and_is_not_offered_again_while_the_run_is_live(self):
         b = self.board("question-answered")
@@ -464,7 +464,8 @@ class ActionTest(Base):
         self.assertEqual({a["id"]: a["scope"] for a in b["actions"]},
                          {"stop-run": "board", "stop-ticket": "ticket", "resume": "board", "build": "board",
                           "retry-handoff": "ticket", "mark-ready": "ticket", "answer": "ticket", "start": "board",
-                          "plan": "board", "ship": "board"})
+                          "plan": "board", "ship": "board", "new-ticket": "board", "move-to-ready": "ticket",
+                          "move-to-backlog": "ticket"})
 
     def test_a_disabled_action_says_why_and_an_enabled_one_asks_in_a_sentence(self):
         b = self.board("idle")
@@ -492,6 +493,64 @@ class ActionTest(Base):
         self.assertEqual(self.ticket(b, "824")["actions"], ["retry-handoff", "mark-ready"])
         self.assertTrue(self.action(b, "retry-handoff")["enabled"])
         self.assertFalse(self.action(b, "stop-ticket")["enabled"])
+
+
+class NewTicketAndMoveTest(Base):
+    FILE = {"kind": "file", "create": None, "backlog": "Backlog"}
+
+    def with_tracker(self, name: str, tracker: dict | None) -> dict:
+        case = board_case(name)
+        project = {k: v for k, v in case["project"].items() if k != "tracker"}
+        return self.build(case, name, project={**project, **({"tracker": tracker} if tracker is not None else {})})
+
+    def test_new_ticket_is_enabled_on_the_file_tracker(self):
+        new = self.action(self.board("idle"), "new-ticket")
+        self.assertEqual((new["scope"], new["enabled"], new["reason"]), ("board", True, None))
+        self.assertEqual([(i["name"], i["kind"], i.get("required", False)) for i in new["inputs"]],
+                         [("title", "text", True), ("description", "markdown", False), ("labels", "labels", False)])
+
+    def test_new_ticket_is_disabled_with_the_trackers_reason(self):
+        trello = {"kind": "trello", "create": "The Trello tracker can't add tickets from the board yet.", "backlog": None}
+        for tracker, why in ((trello, trello["create"]), (None, "The tracker is not read yet."),
+                             ({"kind": "jira", "create": None, "backlog": None}, "Set tracker.columns.backlog in the config.")):
+            with self.subTest(tracker=tracker):
+                new = self.action(self.with_tracker("idle", tracker), "new-ticket")
+                self.assertEqual((new["enabled"], new["reason"]), (False, why))
+
+    def test_only_backlog_and_ready_cards_move(self):
+        b = self.board("mid-build")
+        for t in b["tickets"]:
+            moves = [a for a in t["actions"] if a.startswith("move-to-")]
+            want = {"backlog": ["move-to-ready"], "ready": ["move-to-backlog"]}.get(t["column"], [])
+            self.assertEqual(moves, want, (t["id"], t["column"]))
+        self.assertTrue(any(t["column"] == "running" for t in b["tickets"]))
+        b = self.board("idle")
+        self.assertEqual(self.ticket(b, "902")["actions"], ["move-to-ready"])
+        self.assertEqual(self.ticket(b, "900")["actions"], ["move-to-backlog"])
+        self.assertTrue(self.action(b, "move-to-ready")["enabled"])
+        # without a backlog column, a ready card stays where it is
+        b = self.with_tracker("idle", {"kind": "github", "create": "no", "backlog": None})
+        self.assertEqual((self.ticket(b, "902")["actions"], self.ticket(b, "900")["actions"]), (["move-to-ready"], []))
+        self.assertFalse(self.action(b, "move-to-backlog")["enabled"])
+
+    def test_action_context_takes_a_new_ticket_and_one_move(self):
+        case = board_case("idle")
+        b = self.board("idle")
+        inputs = {"cards": case["cards"], "notes": case["notes"]}
+        action, c = boardmodel.action_context(b, inputs, None, "new-ticket", [])
+        self.assertEqual((action.id, c.screen, c.tracker), ("new-ticket", "page", self.FILE))
+        self.assertEqual(boardmodel.action_context(b, inputs, None, "new-ticket", ["900"]), "This action takes no tickets.")
+        action, c = boardmodel.action_context(b, inputs, None, "move-to-ready", ["902"])
+        self.assertEqual((action.argv(c), c.target), (["move", "902", "ready"], {"id": "902", "ref": "#902", "column": "backlog"}))
+        self.assertEqual(boardmodel.action_context(b, inputs, None, "move-to-ready", ["900"]),
+                         "Only a ticket in the Backlog can move to Ready.")  # it is ready already
+        self.assertEqual(boardmodel.action_context(b, inputs, None, "move-to-ready", ["902", "903"]), "Pick one ticket.")
+        self.assertEqual(boardmodel.action_context(b, inputs, None, "move-to-ready", []), "Pick one ticket.")
+        self.assertEqual(boardmodel.action_context(b, inputs, None, "move-to-ready", ["999"]), "999 is not on the board.")
+        action, c = boardmodel.action_context(b, inputs, None, "move-to-backlog", ["901"])
+        self.assertEqual(action.argv(c), ["move", "901", "backlog"])
+        b = self.with_tracker("idle", None)
+        self.assertEqual(boardmodel.action_context(b, inputs, None, "new-ticket", []), "The tracker is not read yet.")
 
 
 class GatherTest(Base):
@@ -572,6 +631,8 @@ class CommandTest(Base):
         self.assertEqual(b["shape"], "board-1")
         self.assertEqual(b["errors"], [])
         self.assertEqual(b["project"]["sprint"], {"name": "Sprint 4", "start": "2026-10-26", "end": "2026-11-06", "goal": "Runs load fast."})
+        self.assertEqual(b["project"]["tracker"], {"kind": "file", "create": None, "backlog": "Backlog"})
+        self.assertTrue(self.action(b, "new-ticket")["enabled"])
         self.assertEqual(self.columns(b), {"backlog": ["902"], "ready": ["826", "827", "900", "901"], "running": ["904"], "shipped": ["905"]})
         self.assertEqual(b["glance"]["state"], "idle")  # the run finished and nothing of it is waiting
         self.assertEqual([j["id"] for j in b["jobs"]], [runcase.RUN_ID])
