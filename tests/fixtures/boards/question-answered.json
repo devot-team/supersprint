@@ -1,0 +1,162 @@
+{
+  "about": "a planner's question a person answered while the run goes on: the runner has not picked the answer up yet",
+  "case": "mid-build",
+  "overlay": {
+    "tickets": {
+      "828": {
+        "ref": "#828",
+        "name": "Export runs as CSV",
+        "stage": "done",
+        "status": "needs-human",
+        "why": "Should the export keep the old CSV columns, or follow the new run schema?"
+      }
+    },
+    "files": {
+      "828.plan.prompt.md": "2026-10-27T11:32:32",
+      "828.plan.json": "2026-10-27T11:34:10",
+      "828.answers.json": "2026-10-27T11:36:00"
+    },
+    "contents": {
+      "828.plan.json": "{\"feasible\": false, \"question\": \"Should the export keep the old CSV columns, or follow the new run schema?\", \"summary\": \"\", \"options\": [\"Keep the old columns\", \"Follow the new run schema\"]}",
+      "828.answers.json": "[{\"question\": \"Should the export keep the old CSV columns, or follow the new run schema?\", \"options\": [\"Keep the old columns\", \"Follow the new run schema\"], \"answer\": \"Keep the old columns\", \"at\": \"2026-10-27T11:36:00\", \"plan\": \"plan\"}]"
+    },
+    "logAppend": [
+      "2026-10-27T11:34:10 #828 needs-human: Should the export keep the old CSV columns, or follow the new run schema?"
+    ]
+  },
+  "cards": [
+    {
+      "id": "824",
+      "ref": "#824",
+      "name": "Show runs without reading their payload",
+      "url": "https://example.com/c/824",
+      "list": "Sprint Backlog",
+      "stage": "ready",
+      "labels": [
+        "api"
+      ],
+      "desc": "",
+      "blockers": [],
+      "status": "in-flight",
+      "reason": "worktree /w/824"
+    },
+    {
+      "id": "825",
+      "ref": "#825",
+      "name": "Filter runs",
+      "url": "https://example.com/c/825",
+      "list": "In Progress",
+      "stage": "doing",
+      "labels": [],
+      "desc": "",
+      "blockers": []
+    },
+    {
+      "id": "826",
+      "ref": "#826",
+      "name": "Export runs",
+      "url": "https://example.com/c/826",
+      "list": "Sprint Backlog",
+      "stage": "ready",
+      "labels": [],
+      "desc": "",
+      "blockers": [],
+      "status": "ready",
+      "reason": ""
+    },
+    {
+      "id": "827",
+      "ref": "#827",
+      "name": "Archive runs",
+      "url": "https://example.com/c/827",
+      "list": "Sprint Backlog",
+      "stage": "ready",
+      "labels": [],
+      "desc": "",
+      "blockers": [
+        "824"
+      ],
+      "status": "blocked",
+      "reason": "waiting on #824"
+    },
+    {
+      "id": "900",
+      "ref": "#900",
+      "name": "Show run sizes",
+      "url": "https://example.com/c/900",
+      "list": "Sprint Backlog",
+      "stage": "ready",
+      "labels": [],
+      "desc": "",
+      "blockers": [],
+      "status": "ready",
+      "reason": ""
+    },
+    {
+      "id": "830",
+      "ref": "#830",
+      "name": "Paginate the runs list",
+      "url": "https://example.com/c/830",
+      "list": "Done",
+      "stage": "done",
+      "labels": [],
+      "desc": "",
+      "blockers": []
+    },
+    {
+      "id": "828",
+      "ref": "#828",
+      "name": "Export runs as CSV",
+      "url": "https://example.com/c/828",
+      "list": "Sprint Backlog",
+      "stage": "ready",
+      "labels": [],
+      "desc": "",
+      "blockers": [],
+      "status": "ready",
+      "reason": ""
+    }
+  ],
+  "notes": [
+    {
+      "id": "825",
+      "title": "Filter runs",
+      "status": "ready",
+      "branch": "feat/825",
+      "base": "main",
+      "updated": "2026-10-27T11:36:30",
+      "run": "20261027-113232",
+      "risk": "normal",
+      "body": "## Summary\nDone.\n\n## Decisions\n- None\n\n## Follow-ups\n- None\n\n## Commit message\nfeat: filter the runs list\n\n## PR title\nFilter runs\n\n## PR changes\n- A filter box above the runs list.\n"
+    },
+    {
+      "id": "830",
+      "title": "Paginate the runs list",
+      "status": "shipped",
+      "branch": "feat/830",
+      "base": "main",
+      "updated": "2026-10-26T16:00:00",
+      "run": "20261027-113232",
+      "risk": "normal",
+      "pr": "https://github.com/acme/app/pull/12",
+      "body": "## Summary\nDone.\n\n## Decisions\n- None\n\n## Follow-ups\n- None\n\n## Commit message\nfeat: paginate the runs list\n\n## PR title\nPaginate the runs list\n\n## PR changes\n- Runs load 50 at a time.\n"
+    }
+  ],
+  "stack": {
+    "stacks": []
+  },
+  "project": {
+    "name": "acme-app",
+    "repo": "acme/app",
+    "base": "origin/main",
+    "sprint": {
+      "name": "Sprint 4",
+      "start": "2026-10-26",
+      "end": "2026-11-06",
+      "goal": "Runs load fast enough to browse a year of them."
+    },
+    "checks": [
+      "python3 -m unittest discover -s tests"
+    ]
+  }
+}

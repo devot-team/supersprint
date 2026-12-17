@@ -57,8 +57,9 @@ class Base(unittest.TestCase):
             now, alive = ms(case["run"]["now"]), case["run"]["pidAlive"]
         else:
             runs_dir, now, alive = root / ".supersprint" / "runs", ms(case["now"]), False
-        snaps, checks, details = boardmodel.gather(runs_dir, now, alive=lambda pid: alive, git=runcase.fake_git)
-        return boardmodel.board(case["cards"], case["notes"], case["stack"], snaps, checks, details, case["project"], now)
+        snaps, checks, details, questions = boardmodel.gather(runs_dir, now, alive=lambda pid: alive, git=runcase.fake_git)
+        return boardmodel.board(case["cards"], case["notes"], case["stack"], snaps, checks, details, case["project"], now,
+                                questions=questions)
 
     def board(self, name: str, **changes) -> dict:
         return self.build(board_case(name), name, **changes)
@@ -66,6 +67,10 @@ class Base(unittest.TestCase):
     @staticmethod
     def ticket(b: dict, tid: str) -> dict:
         return next(t for t in b["tickets"] if t["id"] == tid)
+
+    @staticmethod
+    def action(b: dict, aid: str) -> dict:
+        return next(a for a in b["actions"] if a["id"] == aid)
 
     @staticmethod
     def columns(b: dict) -> dict[str, list[str]]:
@@ -165,11 +170,44 @@ class AttentionTest(Base):
         built = {"steps": [{"name": "plan"}, {"name": "implement"}]}
         for why, kind in self.WHY.items():
             self.assertEqual(boardmodel.kind_of(why, built), kind, why)
-        self.assertEqual(boardmodel.kind_of("Keep the old columns?", {"steps": [{"name": "plan"}]}), "question")
-        self.assertEqual(boardmodel.kind_of("Keep the old columns?", None), "failed")  # a note alone has no steps
         planned = {"steps": [{"name": "plan"}]}
-        for why in ("cannot build on #824: it did not finish ready", "crashed: boom"):  # before implement, still not a question
+        asked = {"text": "Keep the old columns?", "options": [], "answer": None}
+        self.assertEqual(boardmodel.kind_of("Keep the old columns?", planned, asked), "question")
+        self.assertEqual(boardmodel.kind_of("Keep the old columns?", None), "failed")  # a note alone has no steps
+        # only a plan that asked is a question: the runner's own reasons before implement are not
+        for why in ("cannot build on #824: it did not finish ready", "crashed: boom", "the planner failed", "#824 was stopped",
+                    "Keep the old columns?"):
             self.assertEqual(boardmodel.kind_of(why, planned), "failed", why)
+
+    def test_a_failed_planner_is_not_a_question(self):
+        case = board_case("question")
+        case["run"]["run"]["tickets"]["828"]["why"] = "the planner failed"
+        [item] = self.build(case)["attention"]
+        self.assertEqual((item["kind"], item["title"]), ("failed", "#828 needs you"))
+        self.assertNotIn("answer", item["actions"])
+        self.assertNotIn("options", item)
+
+    def test_a_question_offers_its_options_and_the_answer(self):
+        b = self.board("question")
+        [item] = b["attention"]
+        self.assertEqual((item["options"], item["answer"]), (["Keep the old columns", "Follow the new run schema"], None))
+        self.assertIn("answer", item["actions"])
+        answer = self.action(b, "answer")
+        self.assertEqual((answer["enabled"], answer["inputs"]),
+                         (True, [{"name": "answer", "kind": "text", "placeholder": "Your answer"}]))
+
+    def test_an_answered_question_says_so_and_is_not_offered_again_while_the_run_is_live(self):
+        b = self.board("question-answered")
+        [item] = b["attention"]
+        self.assertEqual((item["title"], item["answer"]["text"]), ("#828: answer sent", "Keep the old columns"))
+        self.assertNotIn("answer", item["actions"])
+        self.assertFalse(self.action(b, "answer")["enabled"])
+        t = self.ticket(b, "828")
+        self.assertEqual((t["statusLine"], t["attention"]["answer"]["text"]), ("#828: answer sent", "Keep the old columns"))
+
+    def test_a_plan_with_an_answer_reads_as_planning_with_it(self):
+        row = {"stage": "plana1", "steps": [{"name": "re-plan", "state": "running", "startMs": 0}], "why": ""}
+        self.assertEqual(boardmodel.run_line(row, 60_000), "Planning with your answer · 1m00s")
 
     def test_a_reason_reads_as_one_sentence(self):
         self.assertEqual(boardmodel.attention_text("failed", "#9", "the tests need a database?", [], [])[1], "The tests need a database?")
@@ -317,15 +355,13 @@ class ShipTest(Base):
 
 
 class ActionTest(Base):
-    def action(self, b: dict, aid: str) -> dict:
-        return next(a for a in b["actions"] if a["id"] == aid)
-
     def test_every_action_of_the_table_is_on_the_board(self):
         b = self.board("idle")
         self.assertEqual([a["id"] for a in b["actions"]], [a.id for a in screens.ACTIONS])
         self.assertEqual({a["id"]: a["scope"] for a in b["actions"]},
                          {"stop-run": "board", "stop-ticket": "ticket", "resume": "board", "build": "board",
-                          "retry-handoff": "ticket", "mark-ready": "ticket", "start": "board", "plan": "board"})
+                          "retry-handoff": "ticket", "mark-ready": "ticket", "answer": "ticket", "start": "board",
+                          "plan": "board"})
 
     def test_a_disabled_action_says_why_and_an_enabled_one_asks_in_a_sentence(self):
         b = self.board("idle")

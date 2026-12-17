@@ -9,6 +9,9 @@
 //
 // The open drawer lives in the address (#/ticket/<id>), so a reload, a second tab and the browser's
 // back and forward buttons work: back closes the drawer, as Esc does.
+//
+// A planner's question is answered in the needs-you band: a button per option and a text field. The
+// answer is the one input sent to /act ({answer: text}), after the sheet quotes it.
 
 'use strict'
 
@@ -33,6 +36,7 @@ const KEYS = {
   start: 'g',
   plan: 'p',
   build: 'b',
+  answer: 'a',
 }
 const NAV = [
   ['j / ↓', 'Next card'],
@@ -60,6 +64,7 @@ let focusId = null // the card that has the keys
 const selected = new Set() // ready tickets picked for start and plan
 const cards = new Map() // ticket id -> { node, json, column }
 const drawn = new Map() // region -> the JSON it was drawn from, to skip what did not change
+const replies = new Map() // ticket id -> the answer being typed, kept across redraws of the band
 
 const $ = id => document.getElementById(id)
 
@@ -131,6 +136,7 @@ const waited = since => (typeof since === 'number' && board ? `waiting ${duratio
 const actionById = id => list(board && board.actions).find(a => a.id === id) || null
 const ticketById = id => list(board && board.tickets).find(t => t.id === id) || null
 const takesTickets = a => list(a.inputs).some(i => i && i.kind === 'ticket-ids')
+const textInput = a => list(a && a.inputs).find(i => i && i.kind === 'text') || null
 
 // The tickets an action is sent with: a ticket's own for a ticket action, the selected ready ones
 // for an action that takes tickets (none selected: the server takes all of them), else none.
@@ -189,14 +195,49 @@ function press(actionId, ticketId) {
   const action = actionById(actionId)
   const why = whyNot(action, ticketId)
   if (why) return toast({ text: why, tone: 'warning' })
+  if (textInput(action)) return focusReply(ticketId) // it needs the text first: the field has it
   if (busy) return toast({ text: 'The last action is still running.', tone: 'warning' })
   const tickets = ticketsFor(action, ticketId)
-  $('confirm-text').textContent = sentence(action, tickets)
-  $('confirm-ok').textContent = labelOf(action)
-  confirmed = () => act(action, tickets)
+  ask(sentence(action, tickets), labelOf(action), () => act(action, tickets))
+}
+
+function ask(text, ok, run) {
+  $('confirm-text').textContent = text
+  $('confirm-ok').textContent = ok
+  confirmed = run
   $('confirm').returnValue = ''
   $('confirm').showModal()
   $('confirm-ok').focus()
+}
+
+// An answer to a ticket's planner: the sheet quotes it, then it goes to /act as the action's input.
+function sendReply(ticketId, text) {
+  const action = actionById('answer')
+  const why = whyNot(action, ticketId)
+  if (why) return toast({ text: why, tone: 'warning' })
+  const reply = String(text || '').trim()
+  if (!reply) return focusReply(ticketId, 'Type an answer first.')
+  if (busy) return toast({ text: 'The last action is still running.', tone: 'warning' })
+  const input = textInput(action)
+  ask(`“${reply}”\n\n${action.confirm || `${action.label}?`}`, 'Send', async () => {
+    replies.delete(ticketId) // before the redraw the answer brings, so a field still on offer starts empty
+    const answer = await act(action, [ticketId], { [input ? input.name : 'answer']: reply })
+    if (!(answer && answer.ok)) {
+      replies.set(ticketId, reply) // refused: the text is still there to fix
+      drawn.delete('attention')
+      drawAttention()
+    }
+  })
+}
+
+// The answer field of a ticket's question, focused; with a hint when there is one.
+function focusReply(ticketId, hint) {
+  if (ticketOf(shownLoc)) closeDrawer()
+  const field = ticketId && document.querySelector(`#attention-list textarea[data-reply-for="${CSS.escape(ticketId)}"]`)
+  if (!field) return toast({ text: 'Pick a question in Needs you first.', tone: 'warning' })
+  field.focus()
+  field.scrollIntoView({ block: 'nearest' })
+  if (hint) toast({ text: hint, tone: 'warning' })
 }
 
 $('confirm').addEventListener('close', () => {
@@ -206,11 +247,11 @@ $('confirm').addEventListener('close', () => {
   restoreFocus()
 })
 
-async function act(action, tickets) {
+async function act(action, tickets, input) {
   busy = true
   drawActions()
   toast({ text: `${action.label}…`, tone: 'dim' }, true)
-  const answer = await send('/act', { action: action.id, tickets })
+  const answer = await send('/act', input ? { action: action.id, tickets, input } : { action: action.id, tickets })
   busy = false
   if (answer.data && answer.data.board) apply(answer.data, true)
   const notice = answer.data && answer.data.notice
@@ -219,6 +260,7 @@ async function act(action, tickets) {
   else toast({ text: answer.text || 'The action did not answer.', tone: 'error' })
   if (answer.data && answer.data.ok) selected.clear()
   drawAll()
+  return answer.data || null
 }
 
 // --- the header ---------------------------------------------------------------------------------
@@ -323,11 +365,55 @@ function failingLine(ticketId) {
   return lines.find(s => /fail|error|assert/i.test(s)) || lines[lines.length - 1] || check.cmd || ''
 }
 
+// A question's answer: a button per option and a text field with Send, while the board offers the
+// answer; the answer already sent, when there is one.
+function replyNodes(item) {
+  const out = []
+  const sent = item.answer && typeof item.answer.text === 'string' ? item.answer : null
+  if (sent) out.push(el('div', 'sent', `Answer sent: “${sent.text}” · the planner picks it up`))
+  if (!item.ticketId || !list(item.actions).includes('answer')) return out
+  const action = actionById('answer')
+  const input = textInput(action)
+  const box = el('div', 'reply')
+  const options = list(item.options).filter(o => typeof o === 'string' && o)
+  if (options.length) {
+    const row = el('div', 'options')
+    for (const o of options) {
+      const b = el('button', 'option', o)
+      b.type = 'button'
+      b.dataset.reply = o
+      b.dataset.ticket = item.ticketId
+      row.appendChild(b)
+    }
+    box.appendChild(row)
+  }
+  const form = el('div', 'reply-field')
+  const field = el('textarea')
+  field.rows = 2
+  field.maxLength = 2000
+  field.placeholder = (input && input.placeholder) || 'Your answer'
+  field.setAttribute('aria-label', `Answer ${refOf(item.ticketId)}`)
+  field.dataset.replyFor = item.ticketId
+  field.value = replies.get(item.ticketId) || ''
+  const go = el('button', 'primary', 'Send')
+  go.type = 'button'
+  go.dataset.send = item.ticketId
+  if (busy) go.setAttribute('aria-busy', 'true')
+  add(form, field, go)
+  box.appendChild(form)
+  out.push(box)
+  return out
+}
+
 function drawAttention() {
   const items = list(board.attention)
   const minute = Math.floor((board.nowMs || 0) / 60000)
   if (!changed('attention', [items, minute, busy, items.map(i => i.ticketId && ticketById(i.ticketId))])) return
   $('attention').hidden = !items.length
+  // the band is rebuilt on every change and every minute: the answer being typed, and its focus, stay
+  const active = document.activeElement
+  const typing = active && active.dataset && active.dataset.replyFor
+  const caret = typing ? [active.selectionStart, active.selectionEnd] : null
   $('attention-list').replaceChildren(...items.map(item => {
     const li = el('li')
     li.dataset.kind = String(item.kind || '')
@@ -335,7 +421,7 @@ function drawAttention() {
     const buttons = el('div', 'actions')
     for (const id of list(item.actions)) {
       const action = actionById(id)
-      if (action) buttons.appendChild(actionButton(action, item.ticketId || null))
+      if (action && !textInput(action)) buttons.appendChild(actionButton(action, item.ticketId || null))
     }
     if (item.ticketId) {
       const open = el('button', 'open', 'Open')
@@ -349,9 +435,17 @@ function drawAttention() {
       const line = failingLine(item.ticketId)
       if (line) add(li, el('div', 'failing', line))
     }
+    if (item.kind === 'question') add(li, ...replyNodes(item))
     add(li, el('div', 'since', waited(item.sinceMs)))
     return li
   }))
+  if (typing) {
+    const field = document.querySelector(`#attention-list textarea[data-reply-for="${CSS.escape(typing)}"]`)
+    if (field) {
+      field.focus({ preventScroll: true })
+      field.setSelectionRange(caret[0], caret[1])
+    }
+  }
 }
 
 // --- the columns --------------------------------------------------------------------------------
@@ -850,8 +944,31 @@ function restoreFocus() {
   if (entry && entry.node.isConnected) entry.node.focus({ preventScroll: true })
 }
 
+document.addEventListener('input', e => {
+  const id = e.target && e.target.dataset && e.target.dataset.replyFor
+  if (id) replies.set(id, e.target.value)
+})
+
+document.addEventListener('keydown', e => {
+  // in an answer field, Enter sends and Shift+Enter starts a new line
+  const id = e.target && e.target.dataset && e.target.dataset.replyFor
+  if (id && e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault()
+    sendReply(id, e.target.value)
+  }
+})
+
 document.addEventListener('click', e => {
   const button = e.target.closest('button')
+  if (button && button.dataset.reply !== undefined && button.dataset.ticket) {
+    e.preventDefault()
+    return sendReply(button.dataset.ticket, button.dataset.reply)
+  }
+  if (button && button.dataset.send) {
+    e.preventDefault()
+    const field = document.querySelector(`#attention-list textarea[data-reply-for="${CSS.escape(button.dataset.send)}"]`)
+    return sendReply(button.dataset.send, field ? field.value : '')
+  }
   if (button && button.dataset.action) {
     e.preventDefault()
     return press(button.dataset.action, button.dataset.ticket || null)
@@ -956,7 +1073,12 @@ document.addEventListener('keydown', e => {
   const action = actionById(id)
   if (!action) return
   e.preventDefault()
-  const target = card ? card.dataset.id : ticketOf(shownLoc) || focusId
+  let target = card ? card.dataset.id : ticketOf(shownLoc) || focusId
+  if (textInput(action)) {
+    // the key goes to a question's field: the focused card's, else the first question on offer
+    const asks = list(board.attention).filter(a => a.ticketId && list(a.actions).includes(id))
+    if (!asks.some(a => a.ticketId === target)) target = asks.length ? asks[0].ticketId : target
+  }
   press(id, action.scope === 'ticket' ? target : null)
 })
 

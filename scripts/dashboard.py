@@ -424,11 +424,12 @@ class Handler(BaseHTTPRequestHandler):
         if tickets is not None and not (isinstance(tickets, list) and len(tickets) <= MAX_TICKETS and all(
                 isinstance(t, str) and 0 < len(t) <= MAX_ID for t in tickets)):
             return self._refuse(400, "Tickets are a short list of ticket ids")
-        if given not in (None, {}):
-            return self._refuse(400, "This action takes no input")
+        if given not in (None, {}) and not (isinstance(given, dict) and set(given) == {"answer"} and isinstance(
+                given["answer"], str) and len(given["answer"]) <= boardview.MAX_ANSWER):
+            return self._refuse(400, "The only input is a short answer")
         with tab.lock:  # only this tab's: a `run` may take minutes, and the other tabs go on
             before = tab.state_json()
-            code, answer = tab.session.act(action, tickets or [], None)
+            code, answer = tab.session.act(action, tickets or [], given or None)
             if tab.state_json() != before:
                 tab.seq += 1
             answer = {"seq": tab.seq, **answer}

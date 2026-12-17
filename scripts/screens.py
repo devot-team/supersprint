@@ -766,12 +766,14 @@ RUN_SCREENS = frozenset({"run", "ticket", "agent"})
 class Context:
     """What an action reads: the screen shown (run, ticket, agent, board, runs or ship), the shown run's
     snapshot, the ticket an action on a ticket is for (the open one, else the focused row's), and on
-    the Board the tickets chosen (the selected ones, else the focused card) with their refs."""
+    the Board the tickets chosen (the selected ones, else the focused card) with their refs, and what the
+    person typed for an action that takes text (the board's answer to a planner)."""
     screen: str
     snap: dict | None
     target: dict | None
     chosen: tuple[str, ...] = ()
     refs: str = ""
+    given: str = ""
 
 
 @dataclass(frozen=True)
@@ -789,6 +791,9 @@ class Action:
     # runs, and why it can't run here. Both are safe to call when the action does not apply.
     sentence: Callable[[Context], str] | None = None
     why_not: Callable[[Context], str] | None = None
+    # What the person types for it ({name, kind, placeholder}), or None. An action that takes text runs
+    # only from the board, which has the field: the screens never offer it on a key.
+    input: dict | None = None
 
     def applies(self, c: Context) -> bool:
         if c.screen not in self.screens or (c.screen in RUN_SCREENS and c.snap is None):
@@ -802,6 +807,10 @@ def _run(c: Context) -> str:
 
 def _ref(c: Context) -> str:
     return c.target["ref"] if c.target else "the ticket"
+
+
+def _live(c: Context) -> bool:
+    return bool(c.snap) and c.snap["liveness"] in LIVE
 
 
 def _handoff_failed(t: dict) -> bool:
@@ -859,6 +868,19 @@ ACTIONS: tuple[Action, ...] = (
            done=lambda c, out: out.strip() or "Marked ready",
            sentence=lambda c: f"Mark {_ref(c)} ready? Ship takes it as it is.",
            why_not=lambda c: "Only a ticket that needs you can be marked ready."),
+    # The board's answer to a planner's question: the target carries `question` (it waits on one) and
+    # `answered` (an answer is waiting for the runner). A run that is over takes a new answer, in case
+    # the run it started did not.
+    Action("answer", "a", RUN_SCREENS, True,
+           when=lambda c: bool(c.target.get("question")) and (not c.target.get("answered") or not _live(c)),
+           label=lambda c: f"answer {_ref(c)}",
+           confirm=lambda c: f"press a again to send this answer to {_ref(c)}",
+           argv=lambda c: ["answer", _run(c), c.target["id"], "--", c.given],
+           done=lambda c, out: f"Answered {_ref(c)} · the planner picks it up",
+           sentence=lambda c: f"Send this answer to {_ref(c)}'s planner? It plans the ticket again with it"
+                              + ("; the run resumes." if c.snap and c.snap["liveness"] == "stopped" else "."),
+           why_not=lambda c: "Only a planner's question can be answered.",
+           input={"name": "answer", "kind": "text", "placeholder": "Your answer"}),
     # the sprint skill's own command: `run <ids> --detach`
     Action("start", "g", BOARD, False,
            when=lambda c: bool(c.chosen),
@@ -1099,7 +1121,7 @@ class Session:
     def offered(self) -> list[Action]:
         """The actions that apply to what is shown and focused."""
         c = self._context()
-        return [a for a in ACTIONS if a.applies(c)]
+        return [a for a in ACTIONS if a.input is None and a.applies(c)]
 
     @staticmethod
     def _aim(c: Context) -> str | None:

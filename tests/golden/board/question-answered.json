@@ -1,0 +1,529 @@
+{
+  "shape": "board-1",
+  "nowMs": 1793101200000,
+  "project": {
+    "name": "acme-app",
+    "repo": "acme/app",
+    "base": "origin/main",
+    "sprint": {
+      "name": "Sprint 4",
+      "start": "2026-10-26",
+      "end": "2026-11-06",
+      "goal": "Runs load fast enough to browse a year of them."
+    },
+    "checks": [
+      "python3 -m unittest discover -s tests"
+    ]
+  },
+  "glance": {
+    "state": "running",
+    "headline": "Sprint run · 5 tickets",
+    "progress": {
+      "done": 10,
+      "total": 16
+    },
+    "needsYou": 1,
+    "etaMs": null,
+    "jobId": "20261027-113232"
+  },
+  "tickets": [
+    {
+      "id": "826",
+      "title": "Export runs",
+      "labels": [],
+      "blockedBy": [],
+      "risk": "normal",
+      "description": "",
+      "column": "ready",
+      "statusLine": "Deferred · overlaps #824 on runs.ts",
+      "actions": [],
+      "attention": null,
+      "run": {
+        "jobId": "20261027-113232",
+        "phase": "done",
+        "stage": "done",
+        "pipeline": {
+          "plan": "todo",
+          "build": "todo",
+          "review": "todo",
+          "handoff": "todo"
+        },
+        "rounds": 0,
+        "startedMs": null,
+        "agents": [],
+        "steps": [],
+        "diff": null
+      },
+      "findings": [],
+      "pr": null
+    },
+    {
+      "id": "900",
+      "title": "Show run sizes",
+      "labels": [],
+      "blockedBy": [],
+      "risk": "normal",
+      "description": "",
+      "column": "ready",
+      "statusLine": "",
+      "actions": [],
+      "attention": null,
+      "run": null,
+      "findings": [],
+      "pr": null
+    },
+    {
+      "id": "824",
+      "title": "Show runs without reading their payload",
+      "labels": [
+        "api"
+      ],
+      "blockedBy": [],
+      "risk": "high",
+      "description": "",
+      "column": "running",
+      "statusLine": "Review round 1 · 1 of 3 lenses",
+      "actions": [
+        "stop-ticket"
+      ],
+      "attention": null,
+      "run": {
+        "jobId": "20261027-113232",
+        "phase": "review",
+        "stage": "review-spec",
+        "pipeline": {
+          "plan": "done",
+          "build": "done",
+          "review": "active",
+          "handoff": "todo"
+        },
+        "rounds": 1,
+        "startedMs": 1793100752000,
+        "agents": [
+          {
+            "label": "review-correctness",
+            "tool": "codex",
+            "model": null,
+            "startedMs": 1793101198000,
+            "lastCall": null,
+            "contextUsed": null,
+            "tokens": null,
+            "costUsd": null
+          },
+          {
+            "label": "review-spec",
+            "tool": "codex",
+            "model": null,
+            "startedMs": 1793101198000,
+            "lastCall": null,
+            "contextUsed": null,
+            "tokens": null,
+            "costUsd": null
+          }
+        ],
+        "steps": [
+          {
+            "name": "plan",
+            "state": "done",
+            "startMs": 1793100752000,
+            "endMs": 1793100820000,
+            "result": "3 files"
+          },
+          {
+            "name": "implement",
+            "state": "done",
+            "startMs": 1793100821000,
+            "endMs": 1793101080000
+          },
+          {
+            "name": "review",
+            "state": "running",
+            "startMs": 1793101198000,
+            "endMs": null,
+            "marks": {
+              "done": 1,
+              "total": 3
+            }
+          }
+        ],
+        "diff": {
+          "files": 4,
+          "added": 120,
+          "removed": 4
+        }
+      },
+      "findings": [],
+      "pr": null
+    },
+    {
+      "id": "827",
+      "title": "Archive runs",
+      "labels": [],
+      "blockedBy": [
+        "824"
+      ],
+      "risk": "normal",
+      "description": "",
+      "column": "running",
+      "statusLine": "Waiting for #824",
+      "actions": [
+        "stop-ticket"
+      ],
+      "attention": null,
+      "run": {
+        "jobId": "20261027-113232",
+        "phase": "plan",
+        "stage": "waiting",
+        "pipeline": {
+          "plan": "waiting",
+          "build": "todo",
+          "review": "todo",
+          "handoff": "todo"
+        },
+        "rounds": 0,
+        "startedMs": 1793100820000,
+        "agents": [],
+        "steps": [
+          {
+            "name": "waited",
+            "state": "waiting",
+            "startMs": 1793100820000,
+            "endMs": null,
+            "note": "#824"
+          }
+        ],
+        "diff": null
+      },
+      "findings": [],
+      "pr": null
+    },
+    {
+      "id": "828",
+      "title": "Export runs as CSV",
+      "labels": [],
+      "blockedBy": [],
+      "risk": "normal",
+      "description": "",
+      "column": "needs-you",
+      "statusLine": "#828: answer sent",
+      "actions": [
+        "mark-ready"
+      ],
+      "attention": {
+        "kind": "question",
+        "sinceMs": 1793100850000,
+        "text": "Should the export keep the old CSV columns, or follow the new run schema?",
+        "options": [
+          "Keep the old columns",
+          "Follow the new run schema"
+        ],
+        "answer": {
+          "text": "Keep the old columns",
+          "atMs": 1793100960000
+        }
+      },
+      "run": {
+        "jobId": "20261027-113232",
+        "phase": "done",
+        "stage": "done",
+        "pipeline": {
+          "plan": "blocked",
+          "build": "todo",
+          "review": "todo",
+          "handoff": "todo"
+        },
+        "rounds": 0,
+        "startedMs": 1793100752000,
+        "agents": [],
+        "steps": [
+          {
+            "name": "plan",
+            "state": "done",
+            "startMs": 1793100752000,
+            "endMs": 1793100850000,
+            "result": "0 files"
+          }
+        ],
+        "diff": null
+      },
+      "findings": [],
+      "pr": null
+    },
+    {
+      "id": "825",
+      "title": "Filter runs",
+      "labels": [],
+      "blockedBy": [],
+      "risk": "normal",
+      "description": "",
+      "column": "to-ship",
+      "statusLine": "Ready to ship",
+      "actions": [],
+      "attention": null,
+      "run": {
+        "jobId": "20261027-113232",
+        "phase": "done",
+        "stage": "done",
+        "pipeline": {
+          "plan": "done",
+          "build": "done",
+          "review": "done",
+          "handoff": "done"
+        },
+        "rounds": 0,
+        "startedMs": 1793100821000,
+        "agents": [],
+        "steps": [
+          {
+            "name": "implement",
+            "state": "done",
+            "startMs": 1793100821000,
+            "endMs": 1793100960000
+          }
+        ],
+        "diff": null
+      },
+      "findings": [],
+      "pr": null,
+      "handoff": {
+        "commitMessage": "feat: filter the runs list",
+        "prTitle": "Filter runs",
+        "prChanges": [
+          "A filter box above the runs list."
+        ]
+      }
+    },
+    {
+      "id": "830",
+      "title": "Paginate the runs list",
+      "labels": [],
+      "blockedBy": [],
+      "risk": "normal",
+      "description": "",
+      "column": "shipped",
+      "statusLine": "PR #12 · merged",
+      "actions": [],
+      "attention": null,
+      "run": null,
+      "findings": [],
+      "pr": {
+        "number": 12,
+        "title": "Paginate the runs list",
+        "state": "merged",
+        "branch": "feat/830"
+      },
+      "handoff": {
+        "commitMessage": "feat: paginate the runs list",
+        "prTitle": "Paginate the runs list",
+        "prChanges": [
+          "Runs load 50 at a time."
+        ]
+      }
+    }
+  ],
+  "attention": [
+    {
+      "id": "att-828",
+      "ticketId": "828",
+      "jobId": "20261027-113232",
+      "kind": "question",
+      "title": "#828: answer sent",
+      "detail": "Should the export keep the old CSV columns, or follow the new run schema?",
+      "sinceMs": 1793100850000,
+      "options": [
+        "Keep the old columns",
+        "Follow the new run schema"
+      ],
+      "answer": {
+        "text": "Keep the old columns",
+        "atMs": 1793100960000
+      },
+      "actions": [
+        "mark-ready"
+      ]
+    }
+  ],
+  "jobs": [
+    {
+      "id": "20261027-113232",
+      "kind": "sprint",
+      "title": "Sprint run · 5 tickets",
+      "state": "running",
+      "startedMs": 1793100752000,
+      "finishedMs": null,
+      "progress": {
+        "done": 10,
+        "total": 16
+      },
+      "needsYou": 1,
+      "ticketIds": [
+        "824",
+        "825",
+        "826",
+        "827",
+        "828"
+      ],
+      "phases": [
+        {
+          "name": "Plan",
+          "done": 4,
+          "total": 5
+        },
+        {
+          "name": "Build",
+          "done": 3,
+          "total": 3
+        },
+        {
+          "name": "Review",
+          "done": 2,
+          "total": 3
+        },
+        {
+          "name": "Handoff",
+          "done": 2,
+          "total": 3
+        }
+      ],
+      "usage": {
+        "tokens": 0,
+        "costUsd": null
+      },
+      "log": [
+        "11:33:40 #827: waits for #824",
+        "11:39:58 #824 review-spec (codex)",
+        "11:39:58 #824 review-correctness (codex)",
+        "11:34:10 #828 needs-human: Should the export keep the old CSV columns, or follow the new run schema?"
+      ],
+      "output": null
+    }
+  ],
+  "ship": {
+    "canShip": true,
+    "stacks": []
+  },
+  "drafts": [],
+  "actions": [
+    {
+      "id": "stop-run",
+      "label": "Stop the run",
+      "scope": "board",
+      "enabled": true,
+      "reason": null,
+      "confirm": "Stop the run? Agents stop now; every ticket can be resumed later.",
+      "inputs": []
+    },
+    {
+      "id": "stop-ticket",
+      "label": "Stop the ticket",
+      "scope": "ticket",
+      "enabled": true,
+      "reason": null,
+      "confirm": "Stop the ticket? Its agents stop now; it can be resumed later.",
+      "inputs": []
+    },
+    {
+      "id": "resume",
+      "label": "Resume",
+      "scope": "board",
+      "enabled": false,
+      "reason": "Only a stopped run can be resumed.",
+      "confirm": "Resume 20261027-113232? Its unfinished tickets carry on where they stopped.",
+      "inputs": []
+    },
+    {
+      "id": "build",
+      "label": "Build the plans",
+      "scope": "board",
+      "enabled": false,
+      "reason": "Only a finished plan-only run can be built.",
+      "confirm": "Build the plans of 20261027-113232? Each planned ticket goes on to be built and reviewed.",
+      "inputs": []
+    },
+    {
+      "id": "retry-handoff",
+      "label": "Retry handoff the ticket",
+      "scope": "ticket",
+      "enabled": false,
+      "reason": "Only a failed handoff of a run that is over can be retried.",
+      "confirm": "Retry the handoff of the ticket? Only its handoff runs again.",
+      "inputs": []
+    },
+    {
+      "id": "mark-ready",
+      "label": "Mark the ticket ready",
+      "scope": "ticket",
+      "enabled": true,
+      "reason": null,
+      "confirm": "Mark the ticket ready? Ship takes it as it is.",
+      "inputs": []
+    },
+    {
+      "id": "answer",
+      "label": "Answer the ticket",
+      "scope": "ticket",
+      "enabled": false,
+      "reason": "Only a planner's question can be answered.",
+      "confirm": "Send this answer to the ticket's planner? It plans the ticket again with it.",
+      "inputs": [
+        {
+          "name": "answer",
+          "kind": "text",
+          "placeholder": "Your answer"
+        }
+      ]
+    },
+    {
+      "id": "start",
+      "label": "Start #826 #900",
+      "scope": "board",
+      "enabled": true,
+      "reason": null,
+      "confirm": "Start #826 #900? Agents plan, build, review and hand them off.",
+      "inputs": [
+        {
+          "name": "tickets",
+          "kind": "ticket-ids",
+          "default": "column:ready"
+        }
+      ]
+    },
+    {
+      "id": "plan",
+      "label": "Plan #826 #900",
+      "scope": "board",
+      "enabled": true,
+      "reason": null,
+      "confirm": "Plan #826 #900 without building? You can build the plans later.",
+      "inputs": [
+        {
+          "name": "tickets",
+          "kind": "ticket-ids",
+          "default": "column:ready"
+        }
+      ]
+    }
+  ],
+  "history": [
+    {
+      "id": "20261027-113232",
+      "outcome": "running",
+      "startedMs": 1793100752000,
+      "durationMs": 448000,
+      "costUsd": null,
+      "tickets": [
+        "824",
+        "825",
+        "826",
+        "827",
+        "828"
+      ],
+      "ready": 1,
+      "needsYou": 1,
+      "kind": "sprint",
+      "title": "Sprint run · 5 tickets",
+      "finishedMs": null
+    }
+  ],
+  "errors": []
+}

@@ -30,6 +30,13 @@ minor version can change configuration keys, and its entry says how to update.
   handoff and text; agents, the diff and the run's log sit behind disclosures. Every action asks
   first in one sentence, says why when it can't run, and has a key (`?` lists them). The screen
   page is still there at `/screens` ("Classic view").
+- **Answer a planner's question from the board.** A planner that needs a decision may now offer two
+  to four short options with its question. The needs-you band shows them as buttons beside a text
+  field, and `supersprint.py answer <run> <ticket> <text>` records the reply in the run folder. The
+  ticket is then planned again with every question and answer in the planner's prompt, so a resume
+  never asks the same thing twice. A live run picks the answer up itself, a stopped run resumes, and a
+  finished run runs that ticket alone again (`run --resume <run> --only <id>`), leaving the other
+  tickets' handoff notes as they are. The band says when an answer was sent.
 - **`supersprint.py tui`: the dashboard's screens in the terminal**, for tmux and SSH. It shows the
   same screens as `serve`, with the same keys, live. In a narrow terminal it drops cost, then tokens,
   the context bar and the model before it cuts names. It needs Textual (run it with

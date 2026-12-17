@@ -5,8 +5,9 @@ cards from `tickets --board`, the ship notes from `handoffs`, `stack plan`, the 
 for the newest run's tickets that need you their latest checks and their detail) to the board: the
 columns and cards, each card's pipeline dots and status line, the job strip, the items that need a
 person, the actions with what they will do or why they can't, and the past runs. It reads no files
-and runs no processes; `gather()` is the one part that reads the run folders, through the run model,
-so the CLI (`supersprint.py board`) and the tests feed it the same way.
+and runs no processes; `gather()` is the one part that reads the run folders, through the run model
+and, for a planner's open question, `runner.open_question`, so the CLI (`supersprint.py board`) and
+the tests feed it the same way.
 
 The wording of the card lines, the headline and the attention items lives here, so every view that
 draws the board says the same thing. The actions come from `screens.ACTIONS`: the table stays the one
@@ -23,6 +24,7 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import runmodel  # noqa: E402
+import runner  # noqa: E402
 import screens  # noqa: E402
 from runmodel import NOT_OPEN, _natural, parse_ms, ref_for, short  # noqa: E402
 
@@ -63,15 +65,16 @@ def latest_checks(run_dir: Path, tid: str) -> list[dict]:
 
 def gather(runs_dir: Path, now_ms: int, alive: Callable[[object], bool] | None = None,
            git: Callable[[list[str]], tuple[int, str]] | None = None, builder: runmodel.Builder | None = None,
-           detailer: runmodel.Detailer | None = None) -> tuple[list[dict], dict, dict]:
-    """(snaps, checks, details) for `board()`: every run's snapshot, the newest last, and for each
-    ticket of the newest run that needs you its latest checks and its detail (runmodel.Detailer).
-    A long-lived reader passes its own `builder` and `detailer`, so a rebuild reuses what did not
-    change; without them each call starts afresh."""
+           detailer: runmodel.Detailer | None = None) -> tuple[list[dict], dict, dict, dict]:
+    """(snaps, checks, details, questions) for `board()`: every run's snapshot, the newest last, and for
+    each ticket of the newest run that needs you its latest checks, its detail (runmodel.Detailer) and
+    the planner's question it waits on (`question_of`). A long-lived reader passes its own `builder`
+    and `detailer`, so a rebuild reuses what did not change; without them each call starts afresh."""
     builder = builder or runmodel.Builder(git)
     snaps = runmodel.snapshots(Path(runs_dir), now_ms, alive, builder)
     checks: dict[str, list[dict]] = {}
     details: dict[str, dict] = {}
+    questions: dict[str, dict] = {}
     if snaps:
         newest = snaps[-1]
         run_dir = Path(runs_dir) / newest["runId"]
@@ -83,7 +86,20 @@ def gather(runs_dir: Path, now_ms: int, alive: Callable[[object], bool] | None =
             d = detailer.detail(run_dir, newest, t["id"], None, now_ms)
             if d is not None:
                 details[t["id"]] = d
-    return snaps, checks, details
+            q = question_of(run_dir, t["id"])
+            if q is not None:
+                questions[t["id"]] = q
+    return snaps, checks, details, questions
+
+
+def question_of(run_dir: Path, tid: str) -> dict | None:
+    """{text, options, answer: {text, atMs} or None} of the planner's question a ticket waits on."""
+    q = runner.open_question(run_dir, tid)
+    if q is None:
+        return None
+    a = q["answer"]
+    return {"text": q["text"], "options": q["options"],
+            "answer": {"text": a["answer"], "atMs": parse_ms(a.get("at"))} if a else None}
 
 
 # --- small readers -------------------------------------------------------------------------------
@@ -149,19 +165,18 @@ def _sentence(text: str) -> str:
 _CHECKS_WHY = re.compile(r"checks still failing after (\d+) fix round\(s\)(?:: (.*))?")
 
 
-def kind_of(why: str, row: dict | None) -> str:
-    """The kind of a ticket that needs you, from the runner's reason (runner.py) and its steps."""
+def kind_of(why: str, row: dict | None, question: dict | None = None) -> str:
+    """The kind of a ticket that needs you: a planner's question when the run says it waits on one
+    (`gather`), else from the runner's reason (runner.py)."""
+    if question is not None:
+        return "question"
     if _CHECKS_WHY.match(why):
         return "checks-failed"
     if why.startswith("still failing review after") or why.startswith("the same issue survived a fix"):
         return "findings"
     if screens._handoff_failed({"why": why}):
         return "handoff-failed"
-    if re.match(r"(?:build )?crashed: |cannot build on ", why):
-        return "failed"  # the runner's own trouble, not a planner's question
-    if row is not None and not any(s["name"] == "implement" for s in row["steps"]):
-        return "question"  # a planner that asked instead of planning
-    return "failed"
+    return "failed"  # the runner's own trouble ("the planner failed", "… was stopped"), or the build's
 
 
 def findings_of(detail: dict | None) -> list[dict]:
@@ -181,7 +196,8 @@ def findings_of(detail: dict | None) -> list[dict]:
     return out
 
 
-def attention_text(kind: str, ref: str, why: str, checks: list[dict], findings: list[dict]) -> tuple[str, str]:
+def attention_text(kind: str, ref: str, why: str, checks: list[dict], findings: list[dict],
+                   question: dict | None = None) -> tuple[str, str]:
     """(title, detail) of an item that needs you."""
     if kind == "checks-failed":
         m = _CHECKS_WHY.match(why)
@@ -197,7 +213,8 @@ def attention_text(kind: str, ref: str, why: str, checks: list[dict], findings: 
     if kind == "handoff-failed":
         return f"{ref} handoff failed", _sentence(why)
     if kind == "question":
-        return f"{ref} has a question", why
+        answered = bool(question and question.get("answer"))
+        return (f"{ref}: answer sent" if answered else f"{ref} has a question"), (question or {}).get("text") or why
     return f"{ref} needs you", _sentence(why) if why else "It needs a person; its handoff note says why."
 
 
@@ -251,7 +268,9 @@ def run_line(row: dict, now_ms: int) -> str:
         return f"Waiting for {why[len('waits for '):]}" if why.startswith("waits for ") else "Waiting"
     if stage == "queued":
         return "Queued"
-    if re.fullmatch(r"plan[0-9]*", stage):
+    if re.fullmatch(r"plan[0-9]*a[0-9]+", stage):
+        return f"Planning with your answer{took}"
+    if re.fullmatch(runmodel.PLAN_LABEL, stage):
         return f"Planning{took}"
     if stage == "implement":
         return f"Implementing{took}"
@@ -307,10 +326,10 @@ def ticket_actions(snap: dict | None, target: dict | None, only: set[str] | None
 
 
 def board_action(a: screens.Action, c: screens.Context, enabled: bool) -> dict:
+    inputs = [dict(TICKETS_INPUT)] if a.id in ("start", "plan") else [dict(a.input)] if a.input else []
     return {"id": a.id, "label": _cap(a.label(c).strip()), "scope": "ticket" if a.on_ticket else "board",
             "enabled": enabled, "reason": None if enabled else a.why_not(c),
-            "confirm": a.sentence(c) if a.confirm else None,
-            "inputs": [dict(TICKETS_INPUT)] if a.id in ("start", "plan") else []}
+            "confirm": a.sentence(c) if a.confirm else None, "inputs": inputs}
 
 
 # --- a ticket's row and target: shared by the board and by running an action ---------------------
@@ -342,6 +361,14 @@ def ticket_target(tid: str, needs_you: bool, rows: dict[str, dict], note: dict, 
     return {"id": tid, "ref": ref, "status": "needs-human", "why": note_why(note)}, {"mark-ready"}
 
 
+def with_question(target: dict | None, question: dict | None) -> dict | None:
+    """The target of the ticket actions, told whether it waits on a planner's question and whether an
+    answer to it is waiting: what the answer action reads. A copy: the snapshot's rows are shared."""
+    if target is None:
+        return None
+    return {**target, "question": question is not None, "answered": bool(question and question.get("answer"))}
+
+
 # --- the board -------------------------------------------------------------------------------------
 
 def _job(s: dict) -> dict:
@@ -358,10 +385,12 @@ def _job(s: dict) -> dict:
 
 def board(cards: list[dict] | None, notes: list[dict] | None, stack: dict | None, snaps: list[dict],
           checks: dict[str, list[dict]], details: dict[str, dict], project: dict, now_ms: int,
-          shipped_cap: int = SHIPPED_CAP) -> dict:
+          shipped_cap: int = SHIPPED_CAP, questions: dict[str, dict] | None = None) -> dict:
     """The board (`board-1`). `cards` are `tickets --board`, `notes` the ship notes, `stack` the stack
     plan (each None when it could not be read), `snaps` the runs' snapshots, the newest last, and
-    `checks` and `details` the latest checks and the detail of the newest run's tickets that need you."""
+    `checks`, `details` and `questions` the latest checks, the detail and the planner's open question
+    of the newest run's tickets that need you (`gather`)."""
+    questions = questions or {}
     cards = [c for c in cards or [] if c.get("id")]
     notes = [n for n in notes or [] if n.get("id")]
     newest = snaps[-1] if snaps else None
@@ -437,17 +466,21 @@ def board(cards: list[dict] | None, notes: list[dict] | None, stack: dict | None
         row = rows.get(tid) if (rows.get(tid) or {}).get("status") == "needs-human" else None
         note = by_note.get(tid, {})
         why = row["why"] if row else note_why(note)
-        kind = kind_of(why, row)
+        question = questions.get(tid) if row else None
+        kind = kind_of(why, row, question)
         found = findings_of(details.get(tid)) if row else []
         got = checks.get(tid, []) if row else []
-        title, detail = attention_text(kind, ref(tid), why, got, found)
+        title, detail = attention_text(kind, ref(tid), why, got, found, question)
         ends = [s["endMs"] for s in (row or {}).get("steps", []) if s.get("endMs")]
         since = max(ends) if ends else parse_ms(note.get("updated")) or (newest["lastChangeMs"] if newest else now_ms)
-        acts = ticket_actions(newest, *ticket_target(tid, True, rows, note, ref(tid)))  # a note alone: only mark-ready
+        target, only = ticket_target(tid, True, rows, note, ref(tid))  # a note alone: only mark-ready
+        acts = ticket_actions(newest, with_question(target, question), only)
+        asks = {"options": list(question["options"]), "answer": question["answer"]} if question else {}
         item = {"id": f"att-{tid}", "ticketId": tid, "jobId": newest["runId"] if row else None, "kind": kind,
-                "title": title, "detail": detail, "sinceMs": since, "actions": acts}
+                "title": title, "detail": detail, "sinceMs": since, **asks, "actions": acts}
         attention.append(item)
-        att_of[tid] = {"kind": kind, "sinceMs": since, "text": detail, **({"checks": got} if kind == "checks-failed" else {})}
+        att_of[tid] = {"kind": kind, "sinceMs": since, "text": detail, **asks,
+                       **({"checks": got} if kind == "checks-failed" else {})}
         line[tid] = title
     attention.sort(key=lambda a: a["sinceMs"])
     if newest and newest["liveness"] == "stopped":
@@ -614,6 +647,9 @@ def action_context(b: dict, inputs: dict, snap: dict | None, action_id: str,
             return action.why_not(screens.Context("run", snap, None)) if action.why_not else "That can't run on this ticket."
         note = next((n for n in inputs.get("notes") or [] if str(n.get("id")) == tid), {})
         target, only = ticket_target(tid, on_board[tid]["column"] == "needs-you", rows, note, ref(tid))
+        item = next((a for a in b.get("attention") or [] if a.get("ticketId") == tid), None)
+        is_question = item and item.get("kind") == "question" and target is not None and target.get("status") == "needs-human"
+        target = with_question(target, {"answer": item.get("answer")} if is_question else None)
         if only is not None and action_id not in only:
             return action.why_not(screens.Context("run", snap, target)) if action.why_not else "That can't run on this ticket."
         c = screens.Context("run", snap, target)

@@ -163,6 +163,25 @@ main { padding: 14px 20px 48px; display: flex; flex-direction: column; gap: 14px
 .attention .failing { font-family: var(--mono); font-size: 12px; color: var(--error); white-space: pre-wrap; overflow-wrap: anywhere; }
 .attention .since { color: var(--dim); font-size: 12px; }
 .attention .actions { align-self: center; grid-row: 1 / span 4; grid-column: 2; }
+.attention li > :not(.actions) { grid-column: 1; }
+/* a planner's question: its options, a field for one's own words, and the answer once sent */
+.attention .reply { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.attention .options { display: flex; flex-wrap: wrap; gap: 6px; }
+.attention .option { background: var(--surface); }
+.attention .reply-field { display: flex; gap: 8px; align-items: flex-end; }
+.attention textarea {
+  flex: 1;
+  min-width: 0;
+  resize: vertical;
+  font: inherit;
+  color: var(--fg);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+.attention textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.attention .sent { color: var(--dim); overflow-wrap: anywhere; }
 
 /* --- columns -------------------------------------------------------------------------------- */
 
@@ -312,7 +331,7 @@ dialog.sheet {
   box-shadow: var(--shadow);
 }
 dialog.sheet::backdrop { background: rgba(0, 0, 0, 0.45); }
-#confirm-text { font-size: 15px; margin-bottom: 16px; overflow-wrap: anywhere; }
+#confirm-text { font-size: 15px; margin-bottom: 16px; overflow-wrap: anywhere; white-space: pre-line; }
 .sheet-buttons { display: flex; justify-content: flex-end; gap: 8px; }
 .help table { border-collapse: collapse; margin: 10px 0 14px; }
 .help td { padding: 3px 14px 3px 0; }

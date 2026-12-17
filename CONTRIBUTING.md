@@ -46,8 +46,9 @@ is the CLI the skills call; `scripts/stacking.py` builds the pull request stacks
 `scripts/boardmodel.py` is the board model: what the dashboard's board shows, as one piece of data
 (shape `board-1`), which `supersprint.py board` prints. Its `board()` is a pure function of the
 tracker's cards (`tickets --board`), the ship notes, the stack plan and the runs' snapshots, plus the
-latest checks and the detail of the newest run's tickets that need you; `gather()` is the only part
-that reads run folders, through the run model. It works out the columns, each card's pipeline dots
+latest checks, the detail and the planner's open question of the newest run's tickets that need
+you; `gather()` is the only part that reads run folders, through the run model and
+`runner.open_question`. It works out the columns, each card's pipeline dots
 and status line, the job strip, what needs a person, and the actions, which come from `screens.ACTIONS`
 (each action's `sentence` and `why_not` give the question it asks and why it can't run). The card
 wording lives there, so every view of the board says the same. Its golden files are
@@ -63,7 +64,23 @@ names or, for a ticket built in an earlier run, the run its ship note names. `PO
 {action, tickets?, input?} names an action by its id; it runs only when the board just built offers
 it for those tickets (`boardmodel.action_context`), with ticket ids taken from that board, and the
 command runs through `screens.run_action`, as the screens' keys do. The page's confirmation is the
-only ask. Its tests are `tests/test_boardview.py` (the session over the board cases, with a fake
+only ask. `input` is refused except for an action with an `input` in the table: today only `answer`,
+which takes `{"answer": "<text>"}` (at most 2000 characters, not empty) and passes it to the command
+as `Context.given`. An action with an input runs only from the board: the screens and the TUI never
+offer it on a key.
+
+A planner's question lives in the run folder. The planner answers `feasible: false` with a
+`question` and `options`; the runner records the label of the plan that asked as the ticket's
+`asked` in run.json. `supersprint.py answer` adds the reply to `<run>/<id>.answers.json` (a list of
+{question, options, answer, at, plan}, written atomically; the CLI never writes run.json while a
+runner is alive). A ticket with k answers plans under the label `<label>a<k>` (`plana1`,
+`plan2a1`) with every question and answer in its prompt, so the label depends only on the saved
+answers and a resume replays it. A live runner looks for answers once a second and plans an
+answered ticket again in the same process; a stopped run is resumed; a finished run runs only that
+ticket again with `run --resume <run> --only <id>`, which merges its summary into the saved one and
+leaves the other tickets' handoff notes alone. The `only` set is saved in run.json until the run
+finishes, so resuming a stopped `--only` run never replays the whole run. `runner.open_question` is the one
+reader: the board shows a question only when that plan asked exactly the ticket's reason. Its tests are `tests/test_boardview.py` (the session over the board cases, with a fake
 clock and command runner) and `tests/test_dashboard.py` (in process, with the route's safety rules).
 
 The page at `/` is the board page, `scripts/web/board.html`, `board.css` and `board.js`: hand-written

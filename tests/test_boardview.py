@@ -257,6 +257,32 @@ class ActTest(Base):
         s = self.session("mid-build")
         self.assertEqual(s.act("rm")[0], 404)
         self.assertEqual(s.act("stop-run", [], {"text": "x"})[0], 400)
+        self.assertEqual(s.act("stop-run", [], {"answer": "x"})[0], 400)  # only the answer takes text
+        self.assertEqual(self.calls, [])
+
+    def test_an_answer_runs_the_answer_command_with_the_text(self):
+        s = self.session("question")
+        code, answer = s.act("answer", ["828"], {"answer": "  -Keep the old columns "})
+        self.assertEqual((code, answer["ok"]), (200, True))
+        self.assertEqual(self.calls, [["answer", RUN_ID, "828", "--", "-Keep the old columns"]])
+        self.assertEqual(answer["notice"]["text"], "Answered #828 · the planner picks it up")
+
+    def test_an_answer_that_is_empty_too_long_or_not_text_runs_nothing(self):
+        s = self.session("question")
+        for given, says in ((None, "Type an answer first."), ({"answer": "   "}, "Type an answer first."),
+                            ({"answer": 5}, "Type an answer first."), ({"answer": "x" * 2001}, "at most 2000"),
+                            ({"answer": "a\x00b"}, "at most 2000"), ({"answer": "x", "more": "y"}, "only an answer")):
+            with self.subTest(given=given):
+                code, answer = s.act("answer", ["828"], given)
+                self.assertEqual(code, 400)
+                self.assertIn(says, answer["notice"]["text"])
+        self.assertEqual(self.calls, [])
+
+    def test_an_answer_is_refused_where_there_is_no_open_question(self):
+        s = self.session("question-answered")  # an answer is on its way to the live runner
+        self.assertEqual(s.act("answer", ["828"], {"answer": "again"})[0], 409)
+        s = self.session("mid-build")
+        self.assertEqual(s.act("answer", ["824"], {"answer": "x"})[0], 409)
         self.assertEqual(self.calls, [])
 
     def test_a_failed_command_says_why(self):

@@ -207,12 +207,18 @@
       "column": "needs-you",
       "statusLine": "#828 has a question",
       "actions": [
-        "mark-ready"
+        "mark-ready",
+        "answer"
       ],
       "attention": {
         "kind": "question",
         "sinceMs": 1793100850000,
-        "text": "Should the export keep the old CSV columns, or follow the new run schema?"
+        "text": "Should the export keep the old CSV columns, or follow the new run schema?",
+        "options": [
+          "Keep the old columns",
+          "Follow the new run schema"
+        ],
+        "answer": null
       },
       "run": {
         "jobId": "20261027-113232",
@@ -322,8 +328,14 @@
       "title": "#828 has a question",
       "detail": "Should the export keep the old CSV columns, or follow the new run schema?",
       "sinceMs": 1793100850000,
+      "options": [
+        "Keep the old columns",
+        "Follow the new run schema"
+      ],
+      "answer": null,
       "actions": [
-        "mark-ready"
+        "mark-ready",
+        "answer"
       ]
     }
   ],
@@ -441,6 +453,21 @@
       "reason": null,
       "confirm": "Mark the ticket ready? Ship takes it as it is.",
       "inputs": []
+    },
+    {
+      "id": "answer",
+      "label": "Answer the ticket",
+      "scope": "ticket",
+      "enabled": true,
+      "reason": null,
+      "confirm": "Send this answer to the ticket's planner? It plans the ticket again with it.",
+      "inputs": [
+        {
+          "name": "answer",
+          "kind": "text",
+          "placeholder": "Your answer"
+        }
+      ]
     },
     {
       "id": "start",

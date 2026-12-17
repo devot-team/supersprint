@@ -35,10 +35,14 @@ Commands:
     tickets --board                 every card on the tracker, with its column (the board's input)
     prepare ID [ID ...] [--force]   internal, for debugging: create or reuse each ticket's worktree
                                     and run setup (--force: also for blocked tickets)
-    run [ID ...] [--plan] [--force] [--detach] [--resume RUN [--build]]
+    run [ID ...] [--plan] [--force] [--detach] [--resume RUN [--build] [--only ID]]
                                     the loop over the ids (default: every ready ticket); --plan stops
                                     after planning (--resume RUN --build carries on with those plans);
+                                    --only runs those tickets of the run again and leaves the rest;
                                     --detach runs it in the background
+    answer RUN TICKET [--] TEXT     answer the planner's question a ticket waits on; the ticket is
+                                    planned again with it (a live run picks it up, a stopped one resumes,
+                                    a finished one runs that ticket again)
     stop [RUN] [--ticket ID]        stop a run, or one ticket's chain. The runner ends those agents
                                     and the run stays resumable (`run --resume`)
     status [RUN] [--json]           where a run is (default: the latest)
@@ -1402,10 +1406,25 @@ def new_run(p: Project, wanted: list[str], force: bool = False, plan_only: bool 
     return run
 
 
+def detach_run(p: Project, run, extra: list[str] | None = None) -> dict:
+    """Run `run --resume RUN` (with `extra`) in the background, logging to the run's detached.log, and
+    record the child as the run's runner: {run, pid, log, tickets}."""
+    cmd = [sys.executable, str(Path(__file__).resolve()), "--config", str(p.dir / "config.json"), "run", "--resume", run.id,
+           *(extra or [])]
+    with open(run.dir / "detached.log", "a") as out:
+        proc = subprocess.Popen(cmd, cwd=p.root, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                start_new_session=True)
+    run.update(pid=proc.pid)
+    return {"run": run.id, "pid": proc.pid, "log": str(run.dir / "log.txt"), "tickets": [t["ref"] for t in run.tickets]}
+
+
 def cmd_run(a) -> None:
     """Start a run (prepare the tickets, then the loop), or resume one."""
     import runner
     p = require_project(a.config)
+    only = [tracker_for(p).norm_id(i) for i in a.only or []]
+    if only and not a.resume:
+        raise SystemExit("--only goes with --resume RUN.")
     if a.resume:
         run_dir = runs_dir(p) / a.resume
         if not (run_dir / "run.json").is_file():
@@ -1414,20 +1433,21 @@ def cmd_run(a) -> None:
         if a.build and run.plan_only:
             run.plan_only = False
             run.update(planOnly=False, finished=None)
+        unknown = [i for i in only if i not in {t["id"] for t in run.tickets}]
+        if unknown:
+            raise SystemExit(f"Ticket {unknown[0]} is not in run {run.id}.")
+        saved = run.state()
+        if not saved.get("finished") and isinstance(saved.get("only"), list):
+            # a run that ran some tickets only was stopped: it carries on with those, never the whole run
+            only = list(dict.fromkeys([*map(str, saved["only"]), *only]))
     else:
         run = new_run(p, a.ids, a.force, a.plan)
     if a.detach:
-        cmd = [sys.executable, str(Path(__file__).resolve()), "--config", str(p.dir / "config.json"), "run", "--resume", run.id]
-        with open(run.dir / "detached.log", "a") as out:
-            proc = subprocess.Popen(cmd, cwd=p.root, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                    start_new_session=True)
-        run.update(pid=proc.pid)
-        print(json.dumps({"run": run.id, "pid": proc.pid, "log": str(run.dir / "log.txt"),
-                          "tickets": [t["ref"] for t in run.tickets]}))
+        print(json.dumps(detach_run(p, run, [x for i in only for x in ("--only", i)])))
         return
     import adapters
-    summary = runner.Loop(run, adapters.run_agent,
-                          stack=lambda tid, onto, needs: stack_ticket(p, run, tid, onto, needs)).execute()
+    summary = runner.Loop(run, adapters.run_agent, stack=lambda tid, onto, needs: stack_ticket(p, run, tid, onto, needs),
+                          only=set(only) or None).execute()
     print(json.dumps({"run": run.id, **summary}, indent=2))
 
 
@@ -1711,6 +1731,73 @@ def cmd_stop(a) -> None:
     print(json.dumps({"run": run_id, "stopping": "all" if tickets is None else tickets[0]}))
 
 
+MAX_ANSWER = 2000  # characters in an answer to a planner
+ANSWER_WAIT = 5.0  # seconds `answer` waits for a live runner to take the answer, or an old one to leave
+
+
+def _wait(until, seconds: float = ANSWER_WAIT, step: float = 0.1) -> bool:
+    end = time.monotonic() + seconds
+    while True:
+        if until():
+            return True
+        if time.monotonic() >= end:
+            return False
+        time.sleep(step)
+
+
+def cmd_answer(a) -> None:
+    """Answer the planner's question a ticket of a run waits on. The answer goes into the run folder
+    (`<id>.answers.json`), and the ticket is planned again with it: a live runner picks it up itself;
+    a stopped run is resumed; a finished run runs that ticket alone again (`run --only`), so the other
+    tickets' handoff notes stay as they are. The ticket id must be one of the run's."""
+    import runner
+    p = require_project(a.config)
+    d = runs_dir(p)
+    runs = {x.name for x in d.iterdir() if (x / "run.json").is_file()} if d.is_dir() else set()
+    if a.run not in runs:
+        raise SystemExit(f"No run {a.run}.")
+    run_dir = d / a.run
+    state = json.loads((run_dir / "run.json").read_text())
+    tid = tracker_for(p).norm_id(a.ticket)
+    known = state.get("tickets") or {}
+    if tid not in known:
+        raise SystemExit(f"Ticket {a.ticket} is not in run {a.run}.")
+    ref = known[tid].get("ref") or tid
+    text = (a.text or "").strip()
+    if not text:
+        raise SystemExit("Type an answer first.")
+    if "\x00" in text or len(text) > MAX_ANSWER:
+        raise SystemExit(f"An answer is plain text of at most {MAX_ANSWER} characters.")
+    question = runner.open_question(run_dir, tid, state)
+    if question is None:
+        raise SystemExit(f"{ref} has no planner's question to answer.")
+    live = runner.liveness(run_dir, state)
+    if question["answer"] and live in ("running", "quiet"):
+        raise SystemExit(f"{ref} is answered already; its planner picks the answer up.")
+    runner.add_answer(run_dir, tid, question, text)
+    read = lambda: json.loads((run_dir / "run.json").read_text())  # noqa: E731
+    status = lambda st: ((st.get("tickets") or {}).get(tid) or {}).get("status")  # noqa: E731
+    if live in ("running", "quiet"):
+        if _wait(lambda: status(read()) != "needs-human" or bool(read().get("finished"))
+                 or not runner.pid_alive(read().get("pid"))):
+            state = read()
+            if status(state) != "needs-human":
+                print(json.dumps({"run": a.run, "ticket": tid, "answered": True, "taken": True}))
+                return
+            live = "finished" if state.get("finished") else "stopped"  # it ended before it saw the answer
+        else:
+            print(json.dumps({"run": a.run, "ticket": tid, "answered": True, "taken": False}))
+            return
+    run = runner.Run.load(run_dir)
+    _wait(lambda: not runner.pid_alive(read().get("pid")))  # a runner that just finished may still be leaving
+    if live == "finished":
+        run.update(finished=None, only=[tid])  # it runs again: the board must not offer the answer twice
+        started = detach_run(p, run, ["--only", tid])
+    else:
+        started = detach_run(p, run, ["--only", tid] if isinstance(read().get("only"), list) else [])
+    print(json.dumps({**started, "ticket": tid, "answered": True, "taken": False}))
+
+
 def cmd_status(a) -> None:
     import runner
     p = require_project(a.config)
@@ -1855,8 +1942,9 @@ def cmd_board(a) -> None:
         print_json(got)
         return
     now = runmodel.clock()
-    snaps, checks, details = boardmodel.gather(runs_dir(p), now)
-    out = boardmodel.board(got["cards"], got["notes"], got["stack"], snaps, checks, details, got["project"], now)
+    snaps, checks, details, questions = boardmodel.gather(runs_dir(p), now)
+    out = boardmodel.board(got["cards"], got["notes"], got["stack"], snaps, checks, details, got["project"], now,
+                           questions=questions)
     out["errors"] = got["errors"]
     print_json(out)
 
@@ -2067,7 +2155,11 @@ def main(argv: list[str] | None = None) -> None:
     x = sub.add_parser("prepare"); x.add_argument("ids", nargs="+"); x.add_argument("--force", action="store_true"); x.set_defaults(fn=cmd_prepare)
     x = sub.add_parser("run"); x.add_argument("ids", nargs="*"); x.add_argument("--plan", action="store_true")
     x.add_argument("--force", action="store_true"); x.add_argument("--resume"); x.add_argument("--detach", action="store_true")
-    x.add_argument("--build", action="store_true", help="with --resume: carry a --plan run on into implementation"); x.set_defaults(fn=cmd_run)
+    x.add_argument("--build", action="store_true", help="with --resume: carry a --plan run on into implementation")
+    x.add_argument("--only", action="append", metavar="ID", help="with --resume: run only this ticket of the run again")
+    x.set_defaults(fn=cmd_run)
+    x = sub.add_parser("answer", help="answer the planner's question a ticket of a run waits on; it plans again with it")
+    x.add_argument("run"); x.add_argument("ticket"); x.add_argument("text"); x.set_defaults(fn=cmd_answer)
     x = sub.add_parser("stop", help="stop a run, or one ticket's chain; the run stays resumable")
     x.add_argument("run", nargs="?"); x.add_argument("--ticket", help="stop this ticket only"); x.set_defaults(fn=cmd_stop)
     x = sub.add_parser("stack", help="internal, for the ship skill: build the PR stacks of the ready tickets")
