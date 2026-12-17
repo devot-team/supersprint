@@ -532,6 +532,34 @@ class JobsTest(Base):
         self.assertEqual(runmodel.jobs(self.runs, lambda pid: pid == 999)[0]["state"], "running")
         (self.runs / self.BUILDING / "job.json").write_text("{not json")
         self.assertEqual([j["id"] for j in runmodel.jobs(self.runs, self.alive)], [self.WAITING])
+        self.assertNotIn("drafts", jobs[0])  # a ship has no plan fields
+
+    def test_jobs_reads_a_plan_job_s_brief_question_drafts_and_decisions(self):
+        plan = "plan-20261027-114700"
+        question = {"text": "Migrate the old runs?", "options": ["Yes", "No", 3], "plan": "plan"}
+        runcase.write_jobs(self.runs, [{"id": plan, "mtime": "2026-10-27T11:47:00", "job": {
+            "kind": "plan", "created": "2026-10-27T11:47:00", "phase": "waiting", "pid": 997, "brief": "Make runs cheap",
+            "question": question, "usage": {"tokens": 120, "costUsd": "lots"}}, "files": {
+            "drafts.json": [{"id": "draft-1", "title": "Archive", "why": "Disk", "description": "d", "labels": ["runs"],
+                             "blockedBy": [], "replaces": "902"},
+                            {"id": "draft-2", "title": "Index", "why": "", "description": "", "labels": [],
+                             "blockedBy": ["draft-1"], "replaces": None},
+                            {"id": "draft-3", "title": "Delete", "why": "", "description": "", "labels": [], "blockedBy": [],
+                             "replaces": None}, "junk"],
+            "decisions.json": {"draft-1": {"status": "edited", "title": "Archive old runs", "labels": [],
+                                           "ticket": {"id": "905", "ref": "#905"}},
+                               "draft-2": {"status": "nonsense"}, "draft-3": {"status": "dropped"}}}}])
+        [job] = [j for j in runmodel.jobs(self.runs, self.alive) if j["id"] == plan]
+        self.assertEqual((job["kind"], job["state"], job["brief"], job["usage"]),
+                         ("plan", "waiting", "Make runs cheap", {"tokens": 120, "costUsd": None}))
+        self.assertEqual(job["question"], {"text": "Migrate the old runs?", "options": ["Yes", "No"], "plan": "plan", "answer": None})
+        self.assertEqual([(d["id"], d["status"], d["title"], d["labels"], d["ticket"]) for d in job["drafts"]],
+                         [("draft-1", "edited", "Archive old runs", [], {"id": "905", "ref": "#905"}),
+                          ("draft-2", "proposed", "Index", [], None), ("draft-3", "dropped", "Delete", [], None)])
+        self.assertEqual((job["drafts"][0]["description"], job["drafts"][0]["replaces"]), ("d", "902"))
+        runner.add_answer(self.runs / plan, "plan", question, "Yes")
+        [job] = [j for j in runmodel.jobs(self.runs, self.alive) if j["id"] == plan]
+        self.assertEqual(job["question"]["answer"]["text"], "Yes")
 
 
 class GoldenTest(Base):

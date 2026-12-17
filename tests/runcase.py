@@ -164,7 +164,7 @@ def board_case(name: str) -> dict:
     """A case of tests/fixtures/boards/: the CLI's output the board reads (`cards` from `tickets
     --board`, `notes` from `handoffs`, `stack` from `stack plan`), the `project`, and in `run` the run
     case it names with its overlay applied; a case without one (`"case": null`) has no runs, and
-    its own `now`. A case may carry `jobs` too: ship jobs, written as job folders (`write_jobs`). A
+    its own `now`. A case may carry `jobs` too: ship and plan jobs, written as job folders (`write_jobs`). A
     case with `from` is that board case with its own keys in place of the other's."""
     raw = json.loads((FIXTURES / "boards" / f"{name}.json").read_text())
     if raw.get("from"):
@@ -202,9 +202,11 @@ STACK = {"stacks": [{"tickets": [{"id": "825"}]}]}
 
 
 def write_jobs(runs_dir: Path, jobs: list[dict]):
-    """Write a board case's `jobs` (each {id, job: job.json, log?: lines, mtime?, pidAlive?}) as job
-    folders under `runs_dir`, the way `runner.Job` writes them. Call inside pinned_utc(). The `alive`
-    seam for `runmodel.jobs`: true for the pid of a job whose process is alive."""
+    """Write a board case's `jobs` (each {id, job: job.json, log?: lines, files?: {name: JSON or text},
+    mtime?, pidAlive?}) as job folders under `runs_dir`, the way `runner.Job` writes them, with a plan
+    job's other files (drafts.json, decisions.json, plan.answers.json, `<label>.json`) beside job.json.
+    Call inside pinned_utc(). The `alive` seam for `runmodel.jobs`: true for the pid of a job whose
+    process is alive."""
     runs_dir.mkdir(parents=True, exist_ok=True)
     live = set()
     for j in jobs:
@@ -214,6 +216,8 @@ def write_jobs(runs_dir: Path, jobs: list[dict]):
         _write(d / "job.json", json.dumps({"id": j["id"], **j["job"]}), when)
         if j.get("log"):
             _write(d / "log.txt", "".join(line + "\n" for line in j["log"]), when)
+        for name, data in (j.get("files") or {}).items():
+            _write(d / name, data if isinstance(data, str) else json.dumps(data, indent=2), when)
         if j.get("pidAlive"):
             live.add(j["job"].get("pid"))
     return lambda pid: pid in live

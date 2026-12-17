@@ -344,6 +344,55 @@ class ActTest(Base):
         self.assertEqual(s.act("new-ticket", ["900"], {"title": "x"})[0], 409)
         self.assertEqual(self.calls, [])
 
+    def test_plan_tickets_starts_a_plan_job_with_the_brief(self):
+        s = self.session("idle")
+        self.answer = (0, '{"job": "plan-20261027-090000", "pid": 1, "log": "x"}\n', "")
+        code, answer = s.act("plan-job", [], {"brief": "  -Make runs cheap\nto keep "})
+        self.assertEqual((code, answer["ok"]), (200, True))
+        self.assertEqual(self.calls, [["plan", "--detach", "--", "-Make runs cheap\nto keep"]])
+        self.assertEqual(answer["notice"]["text"], "Planning · the drafts appear on the board")
+        self.calls.clear()
+        for given, says in ((None, "Type a brief first."), ({"brief": "x" * 4001}, "at most 4000"),
+                            ({"brief": "x", "title": "y"}, "This action takes only a brief.")):
+            with self.subTest(given=given):
+                code, answer = s.act("plan-job", [], given)
+                self.assertEqual(code, 400)
+                self.assertIn(says, answer["notice"]["text"])
+        self.assertEqual(s.act("plan-job", ["900"], {"brief": "x"})[0], 409)
+        self.assertEqual(self.calls, [])
+
+    def test_a_draft_is_accepted_edited_and_added_by_its_id(self):
+        s = self.session("planning")
+        job = "plan-20261027-084000"
+        self.assertEqual(s.act("accept-draft", ["draft-4"])[0], 200)
+        code, answer = s.act("edit-draft", ["draft-3"], {"title": " -Delete runs after two years ", "labels": ["runs"]})
+        self.assertEqual((code, answer["notice"]["text"]), (200, "Saved “-Delete runs after two years” · it is accepted"))
+        self.answer = (0, '{"added": [{"draft": "draft-1", "id": "904", "ref": "#904"}, {"draft": "draft-2", "id": "905", '
+                          '"ref": "#905"}], "rewritten": [], "warnings": [], "column": "Backlog"}\n', "")
+        code, answer = s.act("add-drafts", [job])
+        self.assertEqual((code, answer["notice"]["text"]), (200, "Added 2 tickets to the Backlog"))
+        self.assertEqual(self.calls, [["draft", job, "draft-4", "accept"],
+                                      ["draft", job, "draft-3", "edit", "--title=-Delete runs after two years", "--desc=", "--label=runs"],
+                                      ["draft", job, "--add"]])
+        self.calls.clear()
+        self.assertEqual(s.act("accept-draft", ["draft-9"])[0], 409)
+        self.assertEqual(s.act("edit-draft", ["draft-1"], {"title": "x", "owner": "me"})[0], 400)
+        self.assertEqual(s.act("accept-draft", ["draft-4"], {"title": "x"})[0], 400)  # it takes no input
+        self.assertEqual(self.calls, [])
+
+    def test_a_plan_job_s_question_is_answered_by_its_job_id(self):
+        s = self.session("planning-question")
+        job = "plan-20261027-085000"
+        self.assertEqual(s.payload()["board"]["attention"][0]["actions"], ["answer-job"])
+        code, answer = s.act("answer-job", [job], {"answer": " -Read both layouts "})
+        self.assertEqual((code, answer["notice"]["text"]), (200, "Answered · the planner drafts again with it"))
+        self.assertEqual(self.calls, [["answer", job, "--", "-Read both layouts"]])
+        self.calls.clear()
+        self.assertEqual(s.act("answer-job", [job], {"answer": ""})[0], 400)
+        self.assertEqual(s.act("answer-job", ["plan-20991231-000000"], {"answer": "x"})[0], 409)
+        self.assertEqual(s.act("answer", [job], {"answer": "x"})[0], 409)  # a ticket's answer is not a job's
+        self.assertEqual(self.calls, [])
+
     def test_a_new_ticket_is_refused_where_the_tracker_can_t_add_one(self):
         s = self.session("idle")
         self.data["project"] = {**self.data["project"], "tracker": {"kind": "trello", "backlog": None,

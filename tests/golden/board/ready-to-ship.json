@@ -555,6 +555,91 @@
       "reason": null,
       "confirm": "Move the ticket to the Backlog? The next sprint leaves it.",
       "inputs": []
+    },
+    {
+      "id": "plan-job",
+      "label": "Plan tickets",
+      "scope": "board",
+      "enabled": true,
+      "reason": null,
+      "confirm": "Start a plan job for this brief? A planner drafts tickets for you to accept, edit or drop.",
+      "inputs": [
+        {
+          "name": "brief",
+          "kind": "markdown",
+          "placeholder": "What should the next sprint deliver?",
+          "required": true
+        }
+      ]
+    },
+    {
+      "id": "answer-job",
+      "label": "Answer the planner",
+      "scope": "job",
+      "enabled": false,
+      "reason": "Only a plan job's open question can be answered.",
+      "confirm": "Send this answer to the planner? It drafts the tickets again with it.",
+      "inputs": [
+        {
+          "name": "answer",
+          "kind": "text",
+          "placeholder": "Your answer",
+          "required": true
+        }
+      ]
+    },
+    {
+      "id": "accept-draft",
+      "label": "Accept",
+      "scope": "job",
+      "enabled": false,
+      "reason": "Only a draft that is not accepted or added yet can be accepted.",
+      "confirm": "Accept “the draft”? Add accepted to backlog makes it a ticket.",
+      "inputs": []
+    },
+    {
+      "id": "drop-draft",
+      "label": "Drop",
+      "scope": "job",
+      "enabled": false,
+      "reason": "Only a draft that is not dropped or added yet can be dropped.",
+      "confirm": "Drop “the draft”? It is not added; you can accept it again later.",
+      "inputs": []
+    },
+    {
+      "id": "edit-draft",
+      "label": "Edit",
+      "scope": "job",
+      "enabled": false,
+      "reason": "Only a draft that is not added yet can be edited.",
+      "confirm": "Save your changes to “the draft”? An edited draft is accepted.",
+      "inputs": [
+        {
+          "name": "title",
+          "kind": "text",
+          "placeholder": "Title",
+          "required": true
+        },
+        {
+          "name": "description",
+          "kind": "markdown",
+          "placeholder": "Why, and what to build"
+        },
+        {
+          "name": "labels",
+          "kind": "labels",
+          "placeholder": "Labels"
+        }
+      ]
+    },
+    {
+      "id": "add-drafts",
+      "label": "Add accepted to backlog",
+      "scope": "job",
+      "enabled": false,
+      "reason": "Accept or edit a draft first.",
+      "confirm": "Add the accepted drafts to the Backlog? Each becomes a ticket; a draft that rewrites a backlog ticket changes it in place.",
+      "inputs": []
     }
   ],
   "history": [

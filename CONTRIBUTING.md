@@ -60,6 +60,26 @@ after the build with the exact commands, and then `ship --publish <job>`. A job 
 newest run reads past it. `runmodel.jobs` is its only reader. `screens.Action.page_only` keeps Ship
 on the board page: the screens and the TUI never offer it on a key.
 
+`supersprint.py plan "<brief>"` is a plan job, a job like ship in a `runs/plan-<time>` folder with a
+`job.json` of kind `plan` and no run.json. One planner agent (the `drafts` schema, `prompts/draft.md`)
+writes its drafts to `drafts.json` ({id `draft-<n>`, title, why, description, labels, blockedBy,
+replaces}). The planner's text is untrusted, so `normalize_drafts` caps every field and keeps only
+blockers that are other drafts or tickets on the board, and a `replaces` that is a Backlog ticket. Its
+question uses the tickets' machinery: `answer <job> -- <text>` adds the reply to `plan.answers.json`
+(`runner.add_answer` with the id `plan`) and starts the job again, which plans under `plana<k>` and
+replays a cached `<label>.json`. The person's decisions live in `decisions.json`, which only `draft`
+writes (atomically), and only once the job finished, so a new plan after an answer never invalidates a
+decision. `draft <job> --add` checks every accepted draft with `check_ticket` (the rules `create`
+uses) before it adds any, orders them by the drafts they wait for (refusing a cycle), and records each
+new ticket on its draft right after the tracker creates it, so a rerun never adds one twice; a draft
+whose `replaces` is still in the Backlog goes through the tracker's `rewrite` instead. `runmodel.jobs`
+reads a plan job's brief, question, drafts (with the decisions applied) and usage. On the board, the
+drafts and the plan job's actions have the scope `job` (`screens.Action.scope`): `accept-draft`,
+`drop-draft`, `edit-draft`, `add-drafts` and `answer-job`. `/act` sends them a draft's id or the plan
+job's id, and `boardmodel.action_context` builds the target from the board's own drafts, jobs and
+needs-you items, never from the request. `plan-job` is a board action on `screens.PAGE`, like
+`new-ticket`. Their keys on the page are `d`, `+`, `-`, `e`, `A`, and `a` for the question.
+
 `scripts/boardmodel.py` is the board model: what the dashboard's board shows, as one piece of data
 (shape `board-1`), which `supersprint.py board` prints. Its `board()` is a pure function of the
 tracker's cards (`tickets --board`), the ship notes, the stack plan and the runs' snapshots, plus the

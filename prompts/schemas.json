@@ -282,5 +282,80 @@
       "severity",
       "reason"
     ]
+  },
+  "drafts": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "feasible": {
+        "type": "boolean"
+      },
+      "question": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "options": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "summary": {
+        "type": "string"
+      },
+      "drafts": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "title": {
+              "type": "string"
+            },
+            "why": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "labels": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "blockedBy": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "replaces": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "title",
+            "why",
+            "description",
+            "labels",
+            "blockedBy",
+            "replaces"
+          ]
+        }
+      }
+    },
+    "required": [
+      "feasible",
+      "question",
+      "options",
+      "summary",
+      "drafts"
+    ]
   }
 }

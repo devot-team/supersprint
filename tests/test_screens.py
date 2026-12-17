@@ -782,7 +782,8 @@ class HelpTest(ActBase):
 
     def test_the_board_pages_own_actions_are_never_offered_on_a_screen(self):
         page = [a for a in screens.ACTIONS if a.screens == screens.PAGE]
-        self.assertEqual([a.id for a in page], ["new-ticket", "move-to-ready", "move-to-backlog"])
+        self.assertEqual([a.id for a in page], ["new-ticket", "move-to-ready", "move-to-backlog", "plan-job", "answer-job",
+                                                "accept-draft", "drop-draft", "edit-draft", "add-drafts"])
         for case, alive, place, focus in self.CASES.values():
             self.alive = alive
             s = self.session(case())

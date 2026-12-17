@@ -805,6 +805,9 @@ class Action:
     # ship's stack plan and commands); the screens and the TUI keep their own way (the Ship screen's
     # request).
     page_only: bool = False
+    # Where the board offers it, when that is neither the board nor a ticket: "job", for an action on a
+    # plan job's draft or on the plan job itself (its question, adding its drafts).
+    scope: str = ""
 
     def applies(self, c: Context) -> bool:
         if c.screen not in self.screens or (c.screen in RUN_SCREENS and c.snap is None):
@@ -867,6 +870,48 @@ def _created(out: str) -> str:
 
 def _column(c: Context) -> str:
     return (c.target or {}).get("column") or ""
+
+
+# A plan job and its drafts, on the board page. A draft action's target is the board's draft ({kind:
+# "draft", id, jobId, status, title, ticket}); a job action's is the board's plan job ({kind: "job", id,
+# question, answered, accepted}); Plan tickets' is the plan job still running or waiting, if any.
+
+def _is(c: Context, kind: str) -> bool:
+    return (c.target or {}).get("kind") == kind
+
+
+def _open_draft(c: Context) -> bool:
+    return _is(c, "draft") and not c.target.get("ticket")
+
+
+def _draft_title(c: Context) -> str:
+    return str((c.target or {}).get("title") or "the draft")
+
+
+def _edit_draft_argv(c: Context) -> list[str]:
+    typed = c.typed or {}
+    labels = typed.get("labels") or []
+    # `--name=value`, so that text starting with "-" is never read as a flag; `--label=` alone clears them
+    return ["draft", c.target["jobId"], c.target["id"], "edit", f"--title={_title(c)}",
+            f"--desc={typed.get('description') or ''}", *([f"--label={x}" for x in labels] or ["--label="])]
+
+
+def _drafts_added(out: str) -> str:
+    try:
+        got = json.loads(out.strip().splitlines()[-1])
+        added, rewritten = len(got.get("added") or []), len(got.get("rewritten") or [])
+        column = got.get("column") or "Backlog"
+    except (ValueError, IndexError, AttributeError, TypeError):
+        return out.strip() or "Added the drafts"
+    text = f"Added {added} ticket{'' if added == 1 else 's'} to the {column}"
+    return text + (f" · rewrote {rewritten}" if rewritten else "")
+
+
+def _plan_job_why(c: Context) -> str:
+    if c.target:
+        return ("The planner's question is waiting for you." if c.target.get("state") == "waiting"
+                else "A plan job is already drafting tickets.")
+    return _tracker_why(c)
 
 ACTIONS: tuple[Action, ...] = (
     Action("stop-run", "x", RUN_SCREENS, False,
@@ -995,6 +1040,69 @@ ACTIONS: tuple[Action, ...] = (
            sentence=lambda c: f"Move {_ref(c)} to the Backlog? The next sprint leaves it.",
            why_not=lambda c: ("Only a ready ticket that is not running can move to the Backlog."
                               if (c.tracker or {}).get("backlog") else "Set tracker.columns.backlog in the config.")),
+    # A plan job (`supersprint.py plan`): one planner drafts tickets for a brief; the target is the plan job
+    # still running or waiting, when there is one.
+    Action("plan-job", "d", PAGE, False,
+           when=lambda c: not c.target and not _tracker_why(c),
+           label=lambda c: "plan tickets",
+           confirm=lambda c: "press d again to start planning",
+           argv=lambda c: ["plan", "--detach", "--", str((c.typed or {}).get("brief") or "")],
+           done=lambda c, out: "Planning · the drafts appear on the board",
+           sentence=lambda c: "Start a plan job for this brief? A planner drafts tickets for you to accept, edit or drop.",
+           why_not=lambda c: _plan_job_why(c) or "Tickets can't be planned now.",
+           inputs=({"name": "brief", "kind": "markdown", "placeholder": "What should the next sprint deliver?",
+                    "required": True},)),
+    Action("answer-job", "a", PAGE, True,
+           when=lambda c: _is(c, "job") and bool(c.target.get("question")) and not c.target.get("answered"),
+           label=lambda c: "answer the planner",
+           confirm=lambda c: "press a again to send this answer to the planner",
+           argv=lambda c: ["answer", c.target["id"], "--", c.given],
+           done=lambda c, out: "Answered · the planner drafts again with it",
+           sentence=lambda c: "Send this answer to the planner? It drafts the tickets again with it.",
+           why_not=lambda c: "Only a plan job's open question can be answered.",
+           inputs=({"name": "answer", "kind": "text", "placeholder": "Your answer", "required": True},),
+           scope="job"),
+    Action("accept-draft", "+", PAGE, True,
+           when=lambda c: _open_draft(c) and c.target.get("status") not in ("accepted", "edited"),
+           label=lambda c: "accept",
+           confirm=lambda c: "press + again to accept the draft",
+           argv=lambda c: ["draft", c.target["jobId"], c.target["id"], "accept"],
+           done=lambda c, out: f"Accepted “{_draft_title(c)}”",
+           sentence=lambda c: f"Accept “{_draft_title(c)}”? Add accepted to backlog makes it a ticket.",
+           why_not=lambda c: "Only a draft that is not accepted or added yet can be accepted.",
+           scope="job"),
+    Action("drop-draft", "-", PAGE, True,
+           when=lambda c: _open_draft(c) and c.target.get("status") != "dropped",
+           label=lambda c: "drop",
+           confirm=lambda c: "press - again to drop the draft",
+           argv=lambda c: ["draft", c.target["jobId"], c.target["id"], "drop"],
+           done=lambda c, out: f"Dropped “{_draft_title(c)}”",
+           sentence=lambda c: f"Drop “{_draft_title(c)}”? It is not added; you can accept it again later.",
+           why_not=lambda c: "Only a draft that is not dropped or added yet can be dropped.",
+           scope="job"),
+    Action("edit-draft", "e", PAGE, True,
+           when=_open_draft,
+           label=lambda c: "edit",
+           confirm=lambda c: "press e again to save the draft",
+           argv=_edit_draft_argv,
+           done=lambda c, out: f"Saved “{_title(c) or _draft_title(c)}” · it is accepted",
+           sentence=lambda c: f"Save your changes to “{_title(c) or _draft_title(c)}”? An edited draft is accepted.",
+           why_not=lambda c: "Only a draft that is not added yet can be edited.",
+           inputs=({"name": "title", "kind": "text", "placeholder": "Title", "required": True},
+                   {"name": "description", "kind": "markdown", "placeholder": "Why, and what to build"},
+                   {"name": "labels", "kind": "labels", "placeholder": "Labels"}),
+           scope="job"),
+    Action("add-drafts", "A", PAGE, True,
+           when=lambda c: _is(c, "job") and bool(c.target.get("accepted")) and not _tracker_why(c),
+           label=lambda c: "add accepted to backlog",
+           confirm=lambda c: "press A again to add the accepted drafts",
+           argv=lambda c: ["draft", c.target["id"], "--add"],
+           done=lambda c, out: _drafts_added(out),
+           sentence=lambda c: (f"Add {(c.target or {}).get('accepted') or 'the'} accepted draft{'' if (c.target or {}).get('accepted') == 1 else 's'}"
+                               f" to the {(c.tracker or {}).get('backlog') or 'Backlog'}? Each becomes a ticket; "
+                               "a draft that rewrites a backlog ticket changes it in place."),
+           why_not=lambda c: _tracker_why(c) or "Accept or edit a draft first.",
+           scope="job"),
 )
 
 

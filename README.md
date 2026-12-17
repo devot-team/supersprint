@@ -175,6 +175,14 @@ it: the brief names the command.
 The skills use `scripts/supersprint.py`. You can also use it directly. For the commands, run
 `python3 scripts/supersprint.py --help`.
 
+Two of its commands plan the next tickets without a skill. The board's **Plan tickets** runs them too:
+
+| Command | Use it to |
+|---|---|
+| `plan [--detach] -- "<brief>"` | Start a plan job: one planner reads the project brief and the board, and drafts small tickets for the brief. When it needs a decision it asks one question; answer it with `answer <job> -- "<text>"`. |
+| `draft <job> <draft> accept\|edit\|drop` | Decide on a draft of a finished plan job. `edit` takes `--title=`, `--desc=` and `--label=`; an edited draft is accepted. |
+| `draft <job> --add` | Add the accepted drafts to the tracker's backlog, each after the drafts it waits for. A draft that rewrites a backlog ticket changes that ticket instead. The file tracker only, for now. |
+
 ## Which tickets run
 
 A ticket in the Ready column is **ready** when these conditions are true:

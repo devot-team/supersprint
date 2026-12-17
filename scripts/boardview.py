@@ -28,7 +28,8 @@ import stacking  # noqa: E402
 
 MAX_ANSWER = 2000  # characters in an answer to a planner (as `supersprint.py answer` takes)
 # What each typed input may be, as `supersprint.py create` takes it: (what it is called, its cap).
-TYPED = {"answer": ("an answer", MAX_ANSWER), "title": ("a title", 200), "description": ("a description", 20000)}
+TYPED = {"answer": ("an answer", MAX_ANSWER), "title": ("a title", 200), "description": ("a description", 20000),
+         "brief": ("a brief", 4000)}
 MAX_LABELS, MAX_LABEL = 20, 50
 
 

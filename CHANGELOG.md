@@ -57,6 +57,18 @@ minor version can change configuration keys, and its entry says how to update.
   description and labels, asks once, and opens the new ticket's drawer; on GitHub, Jira and Trello
   it is disabled with the reason. A Backlog card moves to Ready (`]`) and a Ready card to the
   Backlog (`[`), from its drawer or the buttons it shows on hover, through `move`.
+- **Plan jobs that draft tickets.** `supersprint.py plan [--detach] -- "<brief>"` starts a plan job in
+  `runs/plan-<time>`: one planner reads the project brief, the Backlog and Ready tickets and your
+  brief, and drafts at most 12 small tickets (title, why, description, labels, what each waits for,
+  and the backlog ticket it rewrites, if any), which are capped and checked before they are kept.
+  When the planner needs a decision it asks one question, answered with `answer <job> -- "<text>"`
+  as a ticket's is; the job then drafts again with the answer. `draft <job> <draft> accept|edit|drop`
+  records your decision on a draft, and `draft <job> --add` adds the accepted ones to the backlog in
+  the order they wait on each other, rewriting a backlog ticket in place where a draft says so, and
+  recording each new ticket against its draft, so running it again adds nothing twice. On the board,
+  **Plan tickets** (`d`) takes the brief, the planner's question is answered in the needs-you band,
+  and the drafts are cards under it with Accept (`+`), Edit (`e`) and Drop (`-`), and **Add accepted
+  to backlog** (`A`).
 - **`tracker.columns.backlog`** names the column new tickets go to and `move <id> backlog` moves to.
   The file tracker defaults to `Backlog`; the other trackers have no default, so New ticket and
   moving to the backlog stay off until it is set.

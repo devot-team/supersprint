@@ -28,6 +28,16 @@
       <h2>Needs you</h2>
       <ul id="attention-list"></ul>
     </section>
+    <section id="drafts" class="drafts" aria-labelledby="drafts-title" hidden>
+      <div class="drafts-head">
+        <div>
+          <h2 id="drafts-title">Drafts</h2>
+          <p id="drafts-job" class="quiet"></p>
+        </div>
+        <div id="drafts-actions" class="actions"></div>
+      </div>
+      <ul id="drafts-list"></ul>
+    </section>
     <section id="columns" class="columns" aria-label="Board"></section>
   </main>
 
@@ -54,13 +64,13 @@
     </form>
   </dialog>
 
-  <dialog id="new-ticket" class="sheet new-ticket" aria-labelledby="new-ticket-title">
+  <dialog id="form" class="sheet form" aria-labelledby="form-title">
     <form method="dialog">
-      <h2 id="new-ticket-title">New ticket</h2>
-      <div id="new-ticket-fields" class="fields"></div>
+      <h2 id="form-title"></h2>
+      <div id="form-fields" class="fields"></div>
       <div class="sheet-buttons">
-        <button id="new-ticket-cancel" type="button" class="ghost">Cancel</button>
-        <button id="new-ticket-ok" value="ok" type="submit" class="primary">Add to the backlog</button>
+        <button id="form-cancel" type="button" class="ghost">Cancel</button>
+        <button id="form-ok" value="ok" type="submit" class="primary">OK</button>
       </div>
     </form>
   </dialog>
