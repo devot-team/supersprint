@@ -142,6 +142,51 @@ main { padding: 14px 20px 48px; display: flex; flex-direction: column; gap: 14px
   border-radius: 8px;
 }
 
+/* --- a plan job's drafts ---------------------------------------------------------------------- */
+
+.drafts {
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.drafts-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.drafts h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--accent); }
+.drafts ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px;
+}
+.draft {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.draft:focus { background: var(--focus); outline: 2px solid var(--accent); outline-offset: 2px; }
+.draft .line1 { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dim); }
+.draft .line1 .id { font-family: var(--mono); }
+.draft .title { font-weight: 500; overflow-wrap: anywhere; }
+.draft .why, .draft .after, .draft .rewrites { font-size: 12.5px; color: var(--dim); overflow-wrap: anywhere; }
+.draft .labels { display: flex; flex-wrap: wrap; gap: 4px; }
+.draft .actions { justify-content: flex-end; }
+.draft .actions button { font-size: 12px; padding: 1px 8px; }
+.draft.status-dropped { opacity: 0.55; }
+.draft.status-dropped .title { text-decoration: line-through; }
+.draft.status-accepted, .draft.status-edited { border-color: var(--ok); }
+.badge { font-size: 11px; font-weight: 600; border-radius: 10px; padding: 0 6px; border: 1px solid var(--line); }
+.badge.accepted, .badge.edited { color: var(--ok); border-color: var(--ok); }
+.badge.dropped { color: var(--dim); }
+.badge.added { color: var(--bg); background: var(--ok); border-color: var(--ok); }
+
 /* --- needs you ------------------------------------------------------------------------------ */
 
 .attention {
@@ -345,8 +390,8 @@ dialog.sheet::backdrop { background: rgba(0, 0, 0, 0.45); }
 dialog.sheet:has(#confirm-detail:not([hidden])) { max-width: min(860px, 94vw); }
 .sheet-buttons { display: flex; justify-content: flex-end; gap: 8px; }
 /* the new ticket's form: its fields come from the action's inputs */
-dialog.new-ticket { width: min(560px, 92vw); }
-.new-ticket h2 { font-size: 15px; margin: 0 0 12px; }
+dialog.form { width: min(560px, 92vw); }
+.form h2 { font-size: 15px; margin: 0 0 12px; }
 .fields { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
 .fields label { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--dim); }
 .fields input, .fields textarea {

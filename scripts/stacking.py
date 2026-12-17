@@ -753,14 +753,14 @@ def gh_stack_installed() -> bool:
         return False
 
 
-def run_dir_for(state_dir: Path) -> Path:
-    return state_dir / "runs" / ("ship-" + time.strftime("%Y%m%d-%H%M%S"))
+def run_dir_for(state_dir: Path, prefix: str = "ship") -> Path:
+    return state_dir / "runs" / (f"{prefix}-" + time.strftime("%Y%m%d-%H%M%S"))
 
 
-def new_job_dir(state_dir: Path) -> Path:
-    """A new, empty `runs/ship-<time>` folder for a ship job: `-2`, `-3`, … when one started in the
-    same second."""
-    first = run_dir_for(state_dir)
+def new_job_dir(state_dir: Path, prefix: str = "ship") -> Path:
+    """A new, empty `runs/<prefix>-<time>` folder for a job (a ship, or a plan): `-2`, `-3`, … when
+    one started in the same second."""
+    first = run_dir_for(state_dir, prefix)
     first.parent.mkdir(parents=True, exist_ok=True)
     for n in range(1, 1000):
         d = first if n == 1 else first.with_name(f"{first.name}-{n}")
@@ -769,4 +769,4 @@ def new_job_dir(state_dir: Path) -> Path:
             return d
         except FileExistsError:
             continue
-    raise RuntimeError(f"Too many ship jobs in one second under {first.parent}")
+    raise RuntimeError(f"Too many {prefix} jobs in one second under {first.parent}")

@@ -430,6 +430,30 @@ class FileCreateTest(unittest.TestCase):
                 self.run_cli("create", *argv)
         self.assertEqual(self.tickets(), before)
 
+    def test_check_ticket_holds_the_rules_create_and_an_added_draft_share(self):
+        self.assertEqual(al.check_ticket("  Fix it ", "## Why", [" ui", "ui", "", "api"]), ("Fix it", "## Why", ["ui", "api"]))
+        for args, says in ((("", "", []), "A title is one line"), (("a\rb", "", []), "A title is one line"),
+                           (("A", "x\x00", []), "A description is text"), (("A", "x" * 20001, []), "A description is text"),
+                           (("A", "", ["x" * 51]), "Labels are at most"), (("A", "", [str(i) for i in range(21)]), "Labels are at most")):
+            with self.subTest(args=args), self.assertRaisesRegex(SystemExit, says):
+                al.check_ticket(*args)
+
+    def test_rewrite_replaces_a_ticket_in_place(self):
+        t = al.tracker_for(al.find_project(config_file=self.state / "config.json"))
+        got = t.rewrite("BRD-3", "Three again", "## Why\nNew.", ["ui"], ["brd-2"])
+        self.assertEqual(got, {"id": "BRD-3", "ref": "BRD-3", "url": ""})
+        self.assertEqual(self.tickets()[-1], {"id": "BRD-3", "name": "Three again", "status": "Todo", "desc": "## Why\nNew.",
+                                              "labels": ["ui"], "blockers": ["BRD-2"]})
+        before = self.tickets()
+        for args, says in ((("BRD-3", "x", "", [], ["BRD-99"]), "No such ticket to wait on"),
+                           (("BRD-3", "x", "", [], ["BRD-3"]), "No such ticket to wait on"),
+                           (("BRD-42", "x", "", [], []), "No ticket BRD-42")):
+            with self.subTest(args=args), self.assertRaisesRegex(RuntimeError, says):
+                t.rewrite(*args)
+        self.assertEqual(self.tickets(), before)
+        with self.assertRaises(NotImplementedError):
+            al.Tracker({}, "o/app").rewrite("1", "x", "", [], [])
+
     def test_another_tracker_says_why_it_cannot_create(self):
         cfg = json.loads((self.state / "config.json").read_text())
         cfg["tracker"] = {**cfg["tracker"], "type": "trello", "board": "b"}

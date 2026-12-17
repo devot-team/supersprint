@@ -1,0 +1,117 @@
+{
+  "about": "a plan job finished with four drafts: one accepted, one edited (it waits on the first), one dropped, and one proposed that rewrites a backlog ticket",
+  "from": "idle",
+  "jobs": [
+    {
+      "id": "plan-20261027-084000",
+      "mtime": "2026-10-27T08:44:00",
+      "log": [
+        "2026-10-27T08:40:00 plan plan-20261027-084000: Make old runs cheap to keep and quick to find.",
+        "2026-10-27T08:40:00 plan (claude)",
+        "2026-10-27T08:44:00 plan: 4 draft(s)"
+      ],
+      "job": {
+        "kind": "plan",
+        "created": "2026-10-27T08:40:00",
+        "createdTs": 1793090400.0,
+        "brief": "Make old runs cheap to keep and quick to find, and show how big each one is on the board.",
+        "pid": 7171,
+        "phase": "finished",
+        "outcome": "drafted",
+        "finished": "2026-10-27T08:44:00",
+        "error": null,
+        "question": null,
+        "summary": "Archive, index, then show sizes.",
+        "steps": [
+          {
+            "name": "plan",
+            "state": "done",
+            "startMs": 1793090400000,
+            "endMs": 1793090640000,
+            "result": "4 drafts"
+          }
+        ],
+        "usage": {
+          "tokens": 210000,
+          "costUsd": 1.4
+        }
+      },
+      "files": {
+        "drafts.json": [
+          {
+            "id": "draft-1",
+            "title": "Archive runs older than 90 days",
+            "why": "Old runs fill the disk.",
+            "description": "## Why\nOld runs fill the disk.\n\n## What to build\n- `supersprint archive`.\n\n## Done when\n- Runs older than 90 days are gzipped.",
+            "labels": [
+              "runs"
+            ],
+            "blockedBy": [],
+            "replaces": null
+          },
+          {
+            "id": "draft-2",
+            "title": "Index the archived runs",
+            "why": "Archived runs must stay findable.",
+            "description": "## Why\nFind archived runs.",
+            "labels": [
+              "runs",
+              "search"
+            ],
+            "blockedBy": [
+              "draft-1"
+            ],
+            "replaces": null
+          },
+          {
+            "id": "draft-3",
+            "title": "Delete runs after a year",
+            "why": "Nobody reads them.",
+            "description": "## Why\nNobody reads them.",
+            "labels": [],
+            "blockedBy": [
+              "draft-1"
+            ],
+            "replaces": null
+          },
+          {
+            "id": "draft-4",
+            "title": "Search runs by ticket and date",
+            "why": "Finding a run takes too long.",
+            "description": "## Why\nFinding a run takes too long.",
+            "labels": [
+              "runs"
+            ],
+            "blockedBy": [
+              "900"
+            ],
+            "replaces": "903"
+          }
+        ],
+        "decisions.json": {
+          "draft-1": {
+            "status": "accepted"
+          },
+          "draft-2": {
+            "status": "edited",
+            "title": "Index archived runs by ticket",
+            "description": "## Why\nFind archived runs by ticket.",
+            "labels": [
+              "runs"
+            ]
+          },
+          "draft-3": {
+            "status": "dropped"
+          }
+        },
+        "plan.json": {
+          "feasible": true,
+          "question": null,
+          "options": [],
+          "summary": "Archive, index, then show sizes.",
+          "drafts": []
+        }
+      }
+    }
+  ]
+}

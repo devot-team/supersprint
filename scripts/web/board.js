@@ -20,6 +20,11 @@
 // sheet asks, they go to /act as its input, and the new ticket's drawer opens once the board has it.
 // A Backlog or Ready card moves to the other column from its drawer, from the buttons it shows on
 // hover, or with ] and [.
+//
+// Plan tickets (d) opens the same form for a brief and starts a plan job. Its planner's question is
+// answered in the needs-you band, as a ticket's is (the answer-job action, sent with the job's id). Its
+// drafts are cards of their own under the band, kept by draft id: accept (+), edit (e, the form, filled
+// in) and drop (-) act on the focused draft, sent with its id; Add accepted to backlog (A) with the job's.
 
 'use strict'
 
@@ -49,13 +54,27 @@ const KEYS = {
   'new-ticket': 'n',
   'move-to-ready': ']',
   'move-to-backlog': '[',
+  'plan-job': 'd',
+  'answer-job': 'a',
+  'accept-draft': '+',
+  'drop-draft': '-',
+  'edit-draft': 'e',
+  'add-drafts': 'A',
 }
-// The new ticket's fields, by input name: what each is called and how long it may be (as the server takes).
+// The form's fields, by input name: what each is called and how long it may be (as the server takes).
 const FIELDS = {
   title: ['Title', 200],
   description: ['Description (Markdown)', 20000],
   labels: ['Labels, separated by commas', 0],
+  brief: ['What should the tickets deliver?', 4000],
 }
+// The actions that open the form: its heading and its button.
+const FORMS = {
+  'new-ticket': ['New ticket', 'Add to the backlog'],
+  'plan-job': ['Plan tickets', 'Start planning'],
+  'edit-draft': ['Edit draft', 'Save'],
+}
+const DRAFT_STATUS = { proposed: 'Proposed', accepted: 'Accepted', edited: 'Edited', dropped: 'Dropped' }
 // The short words of a card's move buttons.
 const MOVE_WORDS = { 'move-to-ready': 'To Ready →', 'move-to-backlog': '← To Backlog' }
 const NAV = [
@@ -82,10 +101,14 @@ let busy = false // an action on its way: a `start` may take minutes
 let confirmed = null // what the confirmation sheet runs on OK
 let focusId = null // the card that has the keys
 let pendingOpen = null // { id, until }: a ticket just added, whose drawer opens once the board has it
+let form = null // { actionId, target, key }: what the form is open for
+let focusDraft = null // the draft card that has the keys
+let focusArea = 'card' // where the keys were last: a ticket's card or a draft
 const selected = new Set() // ready tickets picked for start and plan
 const cards = new Map() // ticket id -> { node, json, column }
 const drawn = new Map() // region -> the JSON it was drawn from, to skip what did not change
-const replies = new Map() // ticket id -> the answer being typed, kept across redraws of the band
+const replies = new Map() // reply key (a ticket id, or job:<id>) -> the answer being typed, kept across redraws of the band
+const draftNodes = new Map() // draft id -> { node, json }
 
 const $ = id => document.getElementById(id)
 
@@ -159,10 +182,27 @@ const ticketById = id => list(board && board.tickets).find(t => t.id === id) || 
 const takesTickets = a => list(a.inputs).some(i => i && i.kind === 'ticket-ids')
 const textInput = a => list(a && a.inputs).find(i => i && i.kind === 'text') || null
 
-// The tickets an action is sent with: a ticket's own for a ticket action, the selected ready ones
-// for an action that takes tickets (none selected: the server takes all of them), else none.
+const draftById = id => list(board && board.drafts).find(d => d.id === id) || null
+const draftsJob = () => (list(board && board.drafts)[0] || {}).jobId || null
+
+// What a job-scope action can be offered on, by id: a draft, a plan job, the needs-you item of a job's question.
+function jobThings(id) {
+  return [
+    draftById(id),
+    list(board && board.jobs).find(j => j.id === id && j.kind === 'plan'),
+    list(board && board.attention).find(a => a.jobId === id && !a.ticketId),
+  ].filter(Boolean)
+}
+
+// A question's reply key: its ticket's id, or job:<id> for a plan job's; and back.
+const replyKey = item => (item.ticketId ? item.ticketId : `job:${item.jobId}`)
+const replyOf = key => (String(key).startsWith('job:') ? ['answer-job', key.slice(4)] : ['answer', key])
+
+// The tickets an action is sent with: a ticket's own for a ticket action, the draft's or the plan job's
+// id for a job action, the selected ready ones for an action that takes tickets (none selected: the
+// server takes all of them), else none.
 function ticketsFor(action, ticketId) {
-  if (action.scope === 'ticket') return ticketId ? [ticketId] : []
+  if (action.scope === 'ticket' || action.scope === 'job') return ticketId ? [ticketId] : []
   if (takesTickets(action)) return [...selected]
   return []
 }
@@ -177,6 +217,11 @@ function whyNot(action, ticketId) {
     if ((t && list(t.actions).includes(action.id)) || item) return null
     return action.enabled ? `Not for ${refOf(ticketId)}.` : action.reason || 'It cannot run now.'
   }
+  if (action.scope === 'job') {
+    if (!ticketId) return action.enabled ? 'Pick a draft first.' : action.reason || 'It cannot run now.'
+    if (jobThings(ticketId).some(x => list(x.actions).includes(action.id))) return null
+    return action.enabled ? `Not for ${ticketId}.` : action.reason || 'It cannot run now.'
+  }
   return action.enabled ? null : action.reason || 'It cannot run now.'
 }
 
@@ -184,6 +229,10 @@ function whyNot(action, ticketId) {
 // selected, start and plan name those.
 function sentence(action, tickets) {
   const text = action.confirm || `${action.label}?`
+  if (action.scope === 'job') {
+    const d = tickets.length === 1 ? draftById(tickets[0]) : null
+    return d ? text.split('“the draft”').join(`“${d.title}”`) : text
+  }
   if (action.scope === 'ticket') return tickets.length === 1 ? text.split('the ticket').join(refOf(tickets[0])) : text
   if (!takesTickets(action) || !tickets.length) return text
   const q = text.indexOf('?')
@@ -221,8 +270,9 @@ function press(actionId, ticketId) {
   const why = whyNot(action, ticketId)
   if (why) return toast({ text: why, tone: 'warning' })
   if (action.id === 'answer') return focusReply(ticketId) // it needs the text first: the field has it
+  if (action.id === 'answer-job') return focusReply(`job:${ticketId}`)
   if (busy) return toast({ text: 'The last action is still running.', tone: 'warning' })
-  if (action.id === 'new-ticket') return openNewTicket(action)
+  if (FORMS[action.id]) return openForm(action, ticketId)
   const tickets = ticketsFor(action, ticketId)
   // A question followed by a blank line and more (ship: the stack plan and its commands) shows the rest as is.
   const text = sentence(action, tickets)
@@ -242,39 +292,41 @@ function ask(text, ok, run, detail = '') {
   $('confirm-ok').focus()
 }
 
-// An answer to a ticket's planner: the sheet quotes it, then it goes to /act as the action's input.
-function sendReply(ticketId, text) {
-  const action = actionById('answer')
-  const why = whyNot(action, ticketId)
+// An answer to a planner (a ticket's, or a plan job's: `key` is job:<id>): the sheet quotes it, then it
+// goes to /act as the action's input.
+function sendReply(key, text) {
+  const [actionId, id] = replyOf(key)
+  const action = actionById(actionId)
+  const why = whyNot(action, id)
   if (why) return toast({ text: why, tone: 'warning' })
   const reply = String(text || '').trim()
-  if (!reply) return focusReply(ticketId, 'Type an answer first.')
+  if (!reply) return focusReply(key, 'Type an answer first.')
   if (busy) return toast({ text: 'The last action is still running.', tone: 'warning' })
   const input = textInput(action)
-  ask(`“${reply}”\n\n${sentence(action, [ticketId])}`, 'Send', async () => {
-    replies.delete(ticketId) // before the redraw the answer brings, so a field still on offer starts empty
-    const answer = await act(action, [ticketId], { [input ? input.name : 'answer']: reply })
+  ask(`“${reply}”\n\n${sentence(action, [id])}`, 'Send', async () => {
+    replies.delete(key) // before the redraw the answer brings, so a field still on offer starts empty
+    const answer = await act(action, [id], { [input ? input.name : 'answer']: reply })
     if (!(answer && answer.ok)) {
-      replies.set(ticketId, reply) // refused: the text is still there to fix
+      replies.set(key, reply) // refused: the text is still there to fix
       drawn.delete('attention')
       drawAttention()
     }
   })
 }
 
-// The answer field of a ticket's question, focused; with a hint when there is one.
-function focusReply(ticketId, hint) {
+// The answer field of a question (by its reply key), focused; with a hint when there is one.
+function focusReply(key, hint) {
   if (ticketOf(shownLoc)) closeDrawer()
-  const field = ticketId && document.querySelector(`#attention-list textarea[data-reply-for="${CSS.escape(ticketId)}"]`)
+  const field = key && document.querySelector(`#attention-list textarea[data-reply-for="${CSS.escape(key)}"]`)
   if (!field) return toast({ text: 'Pick a question in Needs you first.', tone: 'warning' })
   field.focus()
   field.scrollIntoView({ block: 'nearest' })
   if (hint) toast({ text: hint, tone: 'warning' })
 }
 
-// --- a new ticket ---------------------------------------------------------------------------------
+// --- the form: a new ticket, a plan job's brief, an edited draft -----------------------------------
 
-function fieldNode(input) {
+function fieldNode(input, value) {
   const [name, cap] = FIELDS[input.name] || [input.name, 0]
   const label = el('label', '', name)
   const field = el(input.kind === 'markdown' ? 'textarea' : 'input')
@@ -285,45 +337,64 @@ function fieldNode(input) {
   if (input.placeholder) field.placeholder = input.placeholder
   if (input.required) field.required = true
   if (cap) field.maxLength = cap
+  if (value !== undefined) field.value = Array.isArray(value) ? value.join(', ') : String(value || '')
   return add(label, field)
 }
 
-// The form, its fields built from the action's inputs; what was typed stays until it is added.
-function openNewTicket(action) {
-  const box = $('new-ticket-fields')
-  if (changed('new-ticket-fields', list(action.inputs))) box.replaceChildren(...list(action.inputs).map(fieldNode))
-  $('new-ticket').returnValue = ''
-  $('new-ticket').showModal()
+// The form, its fields built from the action's inputs. An edited draft's fields start from the draft;
+// the others start empty, and what was typed stays until it is sent.
+function openForm(action, target) {
+  const draft = action.id === 'edit-draft' ? draftById(target) : null
+  const key = JSON.stringify([action.id, target || null, list(action.inputs), draft])
+  const box = $('form-fields')
+  if (!form || form.key !== key || draft) {
+    box.replaceChildren(...list(action.inputs).map(i => fieldNode(i, draft ? draft[i.name] : undefined)))
+  }
+  form = { actionId: action.id, target: target || null, key }
+  const [title, ok] = FORMS[action.id]
+  $('form-title').textContent = draft ? `${title} · ${draft.id}` : title
+  $('form-ok').textContent = ok
+  $('form').returnValue = ''
+  $('form').showModal()
   const first = box.querySelector('input, textarea')
   if (first) first.focus()
 }
 
 function typedValues() {
   const out = {}
-  for (const f of $('new-ticket-fields').querySelectorAll('input, textarea')) {
+  for (const f of $('form-fields').querySelectorAll('input, textarea')) {
     out[f.name] = f.dataset.kind === 'labels' ? f.value.split(',').map(x => x.trim()).filter(Boolean) : f.value.trim()
   }
   return out
 }
 
-// Cancel is a plain button, so Enter in a field submits the form (and its required title is checked).
-$('new-ticket-cancel').addEventListener('click', () => $('new-ticket').close('cancel'))
+// Cancel is a plain button, so Enter in a field submits the form (and its required fields are checked).
+$('form-cancel').addEventListener('click', () => $('form').close('cancel'))
 
-$('new-ticket').addEventListener('close', () => {
-  const action = actionById('new-ticket')
-  if ($('new-ticket').returnValue !== 'ok' || !action) return restoreFocus()
+$('form').addEventListener('close', () => {
+  const action = form && actionById(form.actionId)
+  if ($('form').returnValue !== 'ok' || !action) return restoreFocus()
   const typed = typedValues()
-  if (!typed.title) return toast({ text: 'Type a title first.', tone: 'warning' })
-  const text = String(action.confirm || `${action.label}?`).split('“the ticket”').join(`“${typed.title}”`)
-  ask(text, 'Add', async () => {
-    const answer = await act(action, [], typed)
+  const missing = list(action.inputs).find(i => i.required && !typed[i.name])
+  if (missing) return toast({ text: `${(FIELDS[missing.name] || [missing.name])[0]} needs an answer first.`, tone: 'warning' })
+  const tickets = ticketsFor(action, form.target)
+  let text = sentence(action, tickets)
+  if (typed.title) text = text.split('“the ticket”').join(`“${typed.title}”`).split('“the draft”').join(`“${typed.title}”`)
+  const sent = form
+  ask(text, FORMS[action.id][1], async () => {
+    const answer = await act(action, tickets, typed)
     if (answer && answer.ok) {
-      for (const f of $('new-ticket-fields').querySelectorAll('input, textarea')) f.value = ''
-      if (answer.created && typeof answer.created.id === 'string') {
+      for (const f of $('form-fields').querySelectorAll('input, textarea')) f.value = ''
+      form = null
+      if (action.id === 'new-ticket' && answer.created && typeof answer.created.id === 'string') {
         pendingOpen = { id: answer.created.id, until: Date.now() + 60000 }
         openPending()
       }
-    } else if (!busy) openNewTicket(action) // refused: the form is back with what was typed, to fix
+    } else if (!busy) {
+      form = sent
+      $('form').returnValue = ''
+      $('form').showModal() // refused: the form is back with what was typed, to fix
+    }
   })
 })
 
@@ -471,8 +542,10 @@ function replyNodes(item) {
   const out = []
   const sent = item.answer && typeof item.answer.text === 'string' ? item.answer : null
   if (sent) out.push(el('div', 'sent', `Answer sent: “${sent.text}” · the planner picks it up`))
-  if (!item.ticketId || !list(item.actions).includes('answer')) return out
-  const action = actionById('answer')
+  const key = replyKey(item)
+  const [actionId] = replyOf(key)
+  if (!list(item.actions).includes(actionId)) return out
+  const action = actionById(actionId)
   const input = textInput(action)
   const box = el('div', 'reply')
   const options = list(item.options).filter(o => typeof o === 'string' && o)
@@ -482,7 +555,7 @@ function replyNodes(item) {
       const b = el('button', 'option', o)
       b.type = 'button'
       b.dataset.reply = o
-      b.dataset.ticket = item.ticketId
+      b.dataset.replyKey = key
       row.appendChild(b)
     }
     box.appendChild(row)
@@ -492,12 +565,12 @@ function replyNodes(item) {
   field.rows = 2
   field.maxLength = 2000
   field.placeholder = (input && input.placeholder) || 'Your answer'
-  field.setAttribute('aria-label', `Answer ${refOf(item.ticketId)}`)
-  field.dataset.replyFor = item.ticketId
-  field.value = replies.get(item.ticketId) || ''
+  field.setAttribute('aria-label', item.ticketId ? `Answer ${refOf(item.ticketId)}` : 'Answer the planner')
+  field.dataset.replyFor = key
+  field.value = replies.get(key) || ''
   const go = el('button', 'primary', 'Send')
   go.type = 'button'
-  go.dataset.send = item.ticketId
+  go.dataset.send = key
   if (busy) go.setAttribute('aria-busy', 'true')
   add(form, field, go)
   box.appendChild(form)
@@ -536,6 +609,7 @@ function drawAttention() {
       if (line) add(li, el('div', 'failing', line))
     }
     if (item.kind === 'question') add(li, ...replyNodes(item))
+
     add(li, el('div', 'since', waited(item.sinceMs)))
     return li
   }))
@@ -545,6 +619,66 @@ function drawAttention() {
       field.focus({ preventScroll: true })
       field.setSelectionRange(caret[0], caret[1])
     }
+  }
+}
+
+// --- a plan job's drafts ------------------------------------------------------------------------
+
+function draftContent(node, d) {
+  const l1 = el('div', 'line1')
+  add(l1, el('span', 'id', d.id))
+  if (d.ticket && d.ticket.ref) add(l1, el('span', 'badge added', `Added as ${d.ticket.ref}`))
+  else add(l1, el('span', `badge ${DRAFT_STATUS[d.status] ? d.status : ''}`, DRAFT_STATUS[d.status] || 'Proposed'))
+  const kids = [l1, el('div', 'title', d.title)]
+  if (d.why) kids.push(el('div', 'why', d.why))
+  if (list(d.labels).length) {
+    const labels = el('div', 'labels')
+    for (const label of d.labels) labels.appendChild(el('span', 'label', label))
+    kids.push(labels)
+  }
+  if (d.replaces) kids.push(el('div', 'rewrites', `Rewrites ${refOf(d.replaces)}`))
+  if (list(d.blockedBy).length) kids.push(el('div', 'after', `After ${d.blockedBy.map(b => (/^draft-/.test(b) ? b : refOf(b))).join(', ')}`))
+  const acts = list(d.actions).map(actionById).filter(Boolean)
+  if (acts.length) kids.push(add(el('div', 'actions'), ...acts.map(a => actionButton(a, d.id))))
+  node.replaceChildren(...kids)
+}
+
+// The drafts, kept by draft id like the cards: a changed one is drawn again in its own node.
+function drawDrafts() {
+  const drafts = list(board.drafts)
+  const jobId = draftsJob()
+  const job = list(board.jobs).find(j => j.id === jobId) || null
+  $('drafts').hidden = !drafts.length
+  if (changed('drafts-head', [job && job.title, job && job.actions, actionById('add-drafts'), busy])) {
+    $('drafts-job').textContent = job ? job.title : ''
+    const add_ = actionById('add-drafts')
+    $('drafts-actions').replaceChildren(...(add_ && jobId ? [actionButton(add_, jobId)] : []))
+  }
+  const keep = new Set()
+  const ul = $('drafts-list')
+  drafts.forEach((d, i) => {
+    keep.add(d.id)
+    let entry = draftNodes.get(d.id)
+    if (!entry) {
+      const node = el('li', 'draft')
+      node.tabIndex = 0
+      node.dataset.draft = d.id
+      entry = { node, json: '' }
+      draftNodes.set(d.id, entry)
+    }
+    const json = JSON.stringify([d, busy, list(d.actions).map(actionById)])
+    if (json !== entry.json) {
+      entry.json = json
+      draftContent(entry.node, d)
+      entry.node.className = `draft status-${DRAFT_STATUS[d.status] ? d.status : 'proposed'}`
+      entry.node.setAttribute('aria-label', `${d.id} ${d.title}, ${d.ticket ? `added as ${d.ticket.ref}` : d.status}`)
+    }
+    if (ul.children[i] !== entry.node) ul.insertBefore(entry.node, ul.children[i] || null)
+  })
+  for (const [id, entry] of draftNodes) {
+    if (keep.has(id)) continue
+    entry.node.remove()
+    draftNodes.delete(id)
   }
 }
 
@@ -899,7 +1033,10 @@ $('notice').addEventListener('click', () => ($('notice').hidden = true))
 function drawHelp() {
   const rows = NAV.map(([k, what]) => [k, what])
   for (const a of list(board && board.actions)) {
-    if (KEYS[a.id]) rows.push([KEYS[a.id], a.scope === 'ticket' ? `${a.label} (the focused card)` : labelOf(a)])
+    if (!KEYS[a.id] || (a.id === 'answer-job' && rows.some(r => r[0] === 'a'))) continue
+    const what = a.scope === 'ticket' ? `${a.label} (the focused card)`
+      : a.scope === 'job' && a.id !== 'add-drafts' && a.id !== 'answer-job' ? `${a.label} (the focused draft)` : labelOf(a)
+    rows.push([KEYS[a.id], what])
   }
   $('help-keys').replaceChildren(...rows.map(([k, what]) => {
     const tr = el('tr')
@@ -932,6 +1069,7 @@ function openTicket(id) {
   const loc = locOf(id)
   if (ticketOf(shownLoc) === id && ticketOf(hashLoc()) === id) return
   focusId = id
+  focusArea = 'card'
   // One entry for the drawer: from one open card to another it is replaced, so back and Esc close it.
   if (ticketOf(hashLoc())) history.replaceState(history.state, '', hashOf(loc))
   else history.pushState({ opened: true }, '', hashOf(loc))
@@ -995,6 +1133,7 @@ function drawAll() {
   drawStrip()
   drawErrors()
   drawAttention()
+  drawDrafts()
   drawColumns()
   drawDrawer()
 }
@@ -1050,7 +1189,7 @@ async function send(path, body) {
 // --- the person ---------------------------------------------------------------------------------
 
 function restoreFocus() {
-  const entry = focusId && cards.get(focusId)
+  const entry = focusArea === 'draft' ? focusDraft && draftNodes.get(focusDraft) : focusId && cards.get(focusId)
   if (entry && entry.node.isConnected) entry.node.focus({ preventScroll: true })
 }
 
@@ -1070,9 +1209,9 @@ document.addEventListener('keydown', e => {
 
 document.addEventListener('click', e => {
   const button = e.target.closest('button')
-  if (button && button.dataset.reply !== undefined && button.dataset.ticket) {
+  if (button && button.dataset.reply !== undefined && button.dataset.replyKey) {
     e.preventDefault()
-    return sendReply(button.dataset.ticket, button.dataset.reply)
+    return sendReply(button.dataset.replyKey, button.dataset.reply)
   }
   if (button && button.dataset.send) {
     e.preventDefault()
@@ -1097,7 +1236,15 @@ document.addEventListener('click', e => {
 
 document.addEventListener('focusin', e => {
   const card = e.target.closest && e.target.closest('.card')
-  if (card) focusId = card.dataset.id
+  if (card) {
+    focusId = card.dataset.id
+    focusArea = 'card'
+  }
+  const draft = e.target.closest && e.target.closest('.draft')
+  if (draft) {
+    focusDraft = draft.dataset.draft
+    focusArea = 'draft'
+  }
 })
 
 function pick(id) {
@@ -1180,14 +1327,22 @@ document.addEventListener('keydown', e => {
   }
   const id = Object.keys(KEYS).find(a => KEYS[a] === key)
   if (!id || !board) return
+  let target = card ? card.dataset.id : ticketOf(shownLoc) || focusId
+  if (id === 'answer') {
+    // the key goes to a question's field: the focused card's, else the first ticket question on offer, else a plan job's
+    e.preventDefault()
+    const asks = list(board.attention).filter(a => list(a.actions).includes(a.ticketId ? 'answer' : 'answer-job'))
+    const item = asks.find(a => a.ticketId && a.ticketId === target) || asks.find(a => a.ticketId) || asks[0]
+    if (!item) return press('answer', target) // says why
+    return item.ticketId ? press('answer', item.ticketId) : press('answer-job', item.jobId)
+  }
   const action = actionById(id)
   if (!action) return
   e.preventDefault()
-  let target = card ? card.dataset.id : ticketOf(shownLoc) || focusId
-  if (id === 'answer') {
-    // the key goes to a question's field: the focused card's, else the first question on offer
-    const asks = list(board.attention).filter(a => a.ticketId && list(a.actions).includes(id))
-    if (!asks.some(a => a.ticketId === target)) target = asks.length ? asks[0].ticketId : target
+  if (action.scope === 'job') {
+    // a draft's key acts on the focused draft; Add accepted to backlog on the drafts' job
+    const draft = t && t.closest ? t.closest('.draft') : null
+    return press(id, id === 'add-drafts' ? draftsJob() : draft ? draft.dataset.draft : draftById(focusDraft) ? focusDraft : null)
   }
   press(id, action.scope === 'ticket' ? target : null)
 })

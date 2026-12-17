@@ -12,6 +12,7 @@ tests/golden/board/ is the board those give. Write them again with
 from __future__ import annotations
 
 import copy
+import dataclasses
 import io
 import json
 import os
@@ -465,7 +466,8 @@ class ActionTest(Base):
                          {"stop-run": "board", "stop-ticket": "ticket", "resume": "board", "build": "board",
                           "retry-handoff": "ticket", "mark-ready": "ticket", "answer": "ticket", "start": "board",
                           "plan": "board", "ship": "board", "new-ticket": "board", "move-to-ready": "ticket",
-                          "move-to-backlog": "ticket"})
+                          "move-to-backlog": "ticket", "plan-job": "board", "answer-job": "job", "accept-draft": "job",
+                          "drop-draft": "job", "edit-draft": "job", "add-drafts": "job"})
 
     def test_a_disabled_action_says_why_and_an_enabled_one_asks_in_a_sentence(self):
         b = self.board("idle")
@@ -551,6 +553,124 @@ class NewTicketAndMoveTest(Base):
         self.assertEqual(action.argv(c), ["move", "901", "backlog"])
         b = self.with_tracker("idle", None)
         self.assertEqual(boardmodel.action_context(b, inputs, None, "new-ticket", []), "The tracker is not read yet.")
+
+
+class PlanJobTest(Base):
+    """A plan job on the board: its drafts, its question in the needs-you band, its place in the strip,
+    and the job-scope actions, which run only on a draft or a plan job the board shows."""
+
+    DONE, ASKS = "plan-20261027-084000", "plan-20261027-085000"
+
+    def inputs(self, name: str) -> dict:
+        case = board_case(name)
+        return {"cards": case["cards"], "notes": case["notes"]}
+
+    def plan_jobs(self, name: str, **job) -> list[dict]:
+        jobs = copy.deepcopy(board_case(name)["jobs"])
+        jobs[0]["job"].update(job)
+        return jobs
+
+    def test_the_drafts_of_a_finished_plan_job_are_on_the_board_with_their_actions(self):
+        b = self.board("planning")
+        self.assertEqual([(d["id"], d["status"], d["jobId"], d["actions"]) for d in b["drafts"]],
+                         [("draft-1", "accepted", self.DONE, ["drop-draft", "edit-draft"]),
+                          ("draft-2", "edited", self.DONE, ["drop-draft", "edit-draft"]),
+                          ("draft-3", "dropped", self.DONE, ["accept-draft", "edit-draft"]),
+                          ("draft-4", "proposed", self.DONE, ["accept-draft", "drop-draft", "edit-draft"])])
+        self.assertEqual((b["drafts"][1]["title"], b["drafts"][3]["replaces"]), ("Index archived runs by ticket", "903"))
+        [job] = b["jobs"]
+        self.assertEqual((job["kind"], job["state"], job["needsYou"], job["output"], job["actions"]),
+                         ("plan", "finished", 0, {"drafts": ["draft-1", "draft-2", "draft-3", "draft-4"], "accepted": 2},
+                          ["add-drafts"]))
+        self.assertEqual(job["title"], "Plan: Make old runs cheap to keep and quick to find, and show how…")
+        self.assertEqual(b["attention"], [])
+        self.assertEqual(b["glance"]["state"], "idle")
+        self.assertEqual((b["history"][0]["kind"], b["history"][0]["outcome"], b["history"][0]["drafts"]), ("plan", "drafted", 4))
+        add = self.action(b, "add-drafts")
+        self.assertEqual((add["scope"], add["enabled"]), ("job", True))
+        # no draft action is ever a card's
+        self.assertFalse({a for t in b["tickets"] for a in t["actions"]} & {"accept-draft", "drop-draft", "edit-draft", "add-drafts", "answer-job"})
+
+    def test_drafts_leave_the_board_once_each_is_dropped_or_added(self):
+        jobs = self.plan_jobs("planning")
+        jobs[0]["files"]["decisions.json"] = {
+            "draft-1": {"status": "accepted", "ticket": {"id": "904", "ref": "#904"}},
+            "draft-2": {"status": "edited", "title": "x", "ticket": {"id": "905", "ref": "#905"}},
+            "draft-3": {"status": "dropped"}, "draft-4": {"status": "accepted", "ticket": {"id": "903", "ref": "#903"}}}
+        b = self.board("planning", jobs=jobs)
+        self.assertEqual(b["drafts"], [])
+        self.assertFalse(self.action(b, "add-drafts")["enabled"])
+        jobs[0]["files"]["decisions.json"]["draft-4"] = {"status": "proposed"}
+        self.assertEqual(len(self.board("planning", jobs=jobs)["drafts"]), 4)
+
+    def test_a_plan_job_s_question_is_answered_in_the_needs_you_band(self):
+        b = self.board("planning-question")
+        [item] = b["attention"]
+        self.assertEqual((item["kind"], item["ticketId"], item["jobId"], item["options"], item["actions"]),
+                         ("question", None, self.ASKS, ["Migrate them once", "Read both layouts"], ["answer-job"]))
+        self.assertEqual((b["glance"]["state"], b["glance"]["headline"], b["glance"]["needsYou"], b["glance"]["jobId"]),
+                         ("waiting", "Planning · the planner asks", 1, self.ASKS))
+        plan = self.action(b, "plan-job")
+        self.assertEqual((plan["enabled"], plan["reason"]), (False, "The planner's question is waiting for you."))
+        action, c = boardmodel.action_context(b, self.inputs("planning-question"), None, "answer-job", [self.ASKS])
+        c = dataclasses.replace(c, given="-Read both")
+        self.assertEqual(action.argv(c), ["answer", self.ASKS, "--", "-Read both"])
+
+    def test_a_running_plan_job_has_the_strip_unless_a_sprint_run_or_a_ship_is_live(self):
+        jobs = self.plan_jobs("planning-question", phase="plan", question=None)
+        jobs[0]["pidAlive"] = True
+        b = self.board("planning-question", jobs=jobs)
+        self.assertEqual((b["glance"]["state"], b["glance"]["headline"]), ("running", "Planning · drafting tickets"))
+        self.assertEqual(self.action(b, "plan-job")["reason"], "A plan job is already drafting tickets.")
+        self.assertEqual(b["attention"], [])
+        b = self.board("mid-build", jobs=jobs)
+        self.assertEqual(b["glance"]["jobId"], runcase.RUN_ID)
+        self.assertIn(self.ASKS, [j["id"] for j in b["jobs"]])
+        ship = copy.deepcopy(board_case("shipping")["jobs"])
+        ship[0]["job"].update(phase="build", stacks=[], steps=[], created="2026-10-27T08:55:00")
+        ship[0]["pidAlive"] = True
+        b = self.board("planning-question", jobs=jobs + ship)
+        self.assertEqual(b["glance"]["jobId"], "ship-20261027-114830")
+
+    def test_a_plan_job_that_failed_or_died_needs_you(self):
+        b = self.board("planning-question", jobs=self.plan_jobs("planning-question", phase="failed", question=None,
+                                                                 error="RuntimeError: the agent crashed",
+                                                                 finished="2026-10-27T08:53:00"))
+        [item] = b["attention"]
+        self.assertEqual((item["kind"], item["title"], item["detail"], item["actions"]),
+                         ("plan-failed", "Planning failed", "RuntimeError: the agent crashed.", []))
+        self.assertTrue(self.action(b, "plan-job")["enabled"])
+        b = self.board("planning-question", jobs=self.plan_jobs("planning-question", phase="plan", question=None))
+        self.assertEqual(b["attention"][0]["title"], "The plan job stopped")
+        b = self.board("mid-build", jobs=self.plan_jobs("planning-question", phase="failed", question=None, error="x"))
+        self.assertNotIn("plan-failed", [i["kind"] for i in b["attention"]])  # a sprint run started since
+
+    def test_action_context_takes_a_board_draft_and_refuses_anything_else(self):
+        b, inputs = self.board("planning"), self.inputs("planning")
+        action, c = boardmodel.action_context(b, inputs, None, "accept-draft", ["draft-4"])
+        self.assertEqual(c.target, {"kind": "draft", "id": "draft-4", "jobId": self.DONE, "status": "proposed",
+                                    "title": "Search runs by ticket and date", "ticket": None})
+        self.assertEqual(action.argv(c), ["draft", self.DONE, "draft-4", "accept"])
+        action, c = boardmodel.action_context(b, inputs, None, "edit-draft", ["draft-2"])
+        c = dataclasses.replace(c, typed={"title": "-New", "description": "d", "labels": []})
+        self.assertEqual(action.argv(c), ["draft", self.DONE, "draft-2", "edit", "--title=-New", "--desc=d", "--label="])
+        action, c = boardmodel.action_context(b, inputs, None, "add-drafts", [self.DONE])
+        self.assertEqual((action.argv(c), c.target["accepted"]), (["draft", self.DONE, "--add"], 2))
+        self.assertEqual(boardmodel.action_context(b, inputs, None, "accept-draft", ["draft-9"]),
+                         "draft-9 is not a draft or a plan job on the board.")
+        self.assertEqual(boardmodel.action_context(b, inputs, None, "accept-draft", ["900"]),
+                         "900 is not a draft or a plan job on the board.")
+        self.assertEqual(boardmodel.action_context(b, inputs, None, "accept-draft", ["draft-1"]),
+                         "Only a draft that is not accepted or added yet can be accepted.")
+        self.assertEqual(boardmodel.action_context(b, inputs, None, "accept-draft", ["draft-3", "draft-4"]),
+                         "Pick one draft or plan job.")
+        self.assertEqual(boardmodel.action_context(b, inputs, None, "add-drafts", ["draft-1"]),
+                         "Accept or edit a draft first.")
+        self.assertEqual(boardmodel.action_context(b, inputs, None, "answer-job", [self.DONE]),
+                         "Only a plan job's open question can be answered.")
+        action, c = boardmodel.action_context(b, inputs, None, "plan-job", [])
+        self.assertEqual(action.argv(dataclasses.replace(c, typed={"brief": "-x"})), ["plan", "--detach", "--", "-x"])
+        self.assertEqual(boardmodel.action_context(b, inputs, None, "plan-job", ["900"]), "This action takes no tickets.")
 
 
 class GatherTest(Base):

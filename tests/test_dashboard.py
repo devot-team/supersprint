@@ -439,6 +439,21 @@ class BoardTest(Base):
         self.act(tab, 400, action="new-ticket", tickets=[], input={"title": "x", "owner": "me"})  # a name it does not take
         self.assertEqual(len(self.calls), 2)
 
+    def test_act_takes_a_draft_by_its_id(self):
+        runcase.write_jobs(self.state / "runs", board_case("planning")["jobs"])  # a plan job beside the run, with drafts
+        event, res = self.first_event("/events?view=board")
+        self.addCleanup(res.close)
+        tab = event["tab"]
+        self.assertEqual([d["id"] for d in event["board"]["drafts"]], ["draft-1", "draft-2", "draft-3", "draft-4"])
+        answer = self.act(tab, action="accept-draft", tickets=["draft-4"])
+        self.assertEqual((answer["ok"], self.calls), (True, [["draft", "plan-20261027-084000", "draft-4", "accept"]]))
+        self.act(tab, action="edit-draft", tickets=["draft-1"], input={"title": "Archive", "labels": []})
+        self.assertEqual(self.calls[-1], ["draft", "plan-20261027-084000", "draft-1", "edit", "--title=Archive", "--desc=", "--label="])
+        self.act(tab, 409, action="accept-draft", tickets=["draft-1"])  # accepted already
+        self.act(tab, 409, action="accept-draft", tickets=["../../etc"])
+        self.act(tab, 400, action="accept-draft", tickets=["x" * 201])
+        self.assertEqual(len(self.calls), 2)
+
     def test_act_refuses_what_the_board_does_not_offer(self):
         event, res = self.first_event("/events?view=board")
         self.addCleanup(res.close)

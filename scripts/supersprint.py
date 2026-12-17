@@ -43,6 +43,7 @@ Commands:
     answer RUN TICKET [--] TEXT     answer the planner's question a ticket waits on; the ticket is
                                     planned again with it (a live run picks it up, a stopped one resumes,
                                     a finished one runs that ticket again)
+    answer JOB [--] TEXT            answer a plan job's question; the job plans again with it
     stop [RUN] [--ticket ID]        stop a run, or one ticket's chain. The runner ends those agents
                                     and the run stays resumable (`run --resume`)
     status [RUN] [--json]           where a run is (default: the latest)
@@ -69,6 +70,12 @@ Commands:
     ship [ID ...] [--squash] --hold only build: the job waits with the exact push and PR commands
     ship --publish JOB [--detach]   publish a held job
     move ID COLUMN_KEY              move a ticket to a configured column (ready, doing, review, backlog) or a named one
+    plan [--detach] -- BRIEF        a plan job: a planner drafts tickets for the brief in runs/plan-<time>;
+                                    its question is answered with `answer JOB -- TEXT`
+    draft JOB ID accept|drop|edit [--title=T] [--desc=D] [--label=L]...
+                                    decide on a finished plan job's draft
+    draft JOB --add                 add the accepted drafts to the tracker's backlog (a draft that
+                                    rewrites a backlog ticket changes it in place)
     create --title=T [--desc=D] [--label L]... [--blocker ID]...
                                     add a ticket to the tracker's backlog column; prints {id, ref, column}
                                     as one JSON line (the file tracker only, for now)
@@ -94,6 +101,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -328,6 +336,11 @@ class Tracker:
 
     def create(self, title: str, desc: str, labels: list[str], blockers: list[str], column: str) -> dict:
         """Add a ticket to `column`: {id, ref, url}. `blockers` are ticket ids it waits on."""
+        raise NotImplementedError
+
+    def rewrite(self, ticket_id: str, title: str, desc: str, labels: list[str], blockers: list[str]) -> dict:
+        """Replace a ticket's title, text, labels and blockers in place (a draft that rewrites a backlog
+        ticket): {id, ref, url}. Only a tracker that can `create` can."""
         raise NotImplementedError
 
     @property
@@ -617,6 +630,20 @@ class FileTracker(Tracker):
                         "blockers": list(dict.fromkeys(wanted))})
         self.save(tickets)
         return {"id": tid, "ref": self.ref(tid), "url": ""}
+
+    def rewrite(self, ticket_id, title, desc, labels, blockers):
+        tickets = self.load()
+        known = {self.norm_id(str(t.get("id", ""))) for t in tickets}
+        wanted = [self.norm_id(b) for b in blockers]
+        unknown = [b for b in wanted if b not in known or b == ticket_id]
+        if unknown:
+            raise RuntimeError("No such ticket to wait on: " + ", ".join(self.ref(b) for b in unknown))
+        for t in tickets:
+            if self.norm_id(str(t.get("id", ""))) == ticket_id:
+                t.update(name=title, desc=desc, labels=list(labels), blockers=list(dict.fromkeys(wanted)))
+                self.save(tickets)
+                return {"id": ticket_id, "ref": self.ref(ticket_id), "url": t.get("url", "")}
+        raise RuntimeError(f"No ticket {ticket_id} in {self.path}")
 
 
 TRACKERS = {t.kind: t for t in (TrelloTracker, GitHubTracker, JiraTracker, FileTracker)}
@@ -2167,6 +2194,10 @@ def cmd_answer(a) -> None:
     import runner
     p = require_project(a.config)
     d = runs_dir(p)
+    if _is_plan_job(d, a.run):
+        return answer_plan_job(p, a)
+    if a.ticket is None:
+        raise SystemExit("Name the ticket whose question this answers: answer RUN TICKET -- TEXT.")
     runs = {x.name for x in d.iterdir() if (x / "run.json").is_file()} if d.is_dir() else set()
     if a.run not in runs:
         raise SystemExit(f"No run {a.run}.")
@@ -2177,11 +2208,7 @@ def cmd_answer(a) -> None:
     if tid not in known:
         raise SystemExit(f"Ticket {a.ticket} is not in run {a.run}.")
     ref = known[tid].get("ref") or tid
-    text = (a.text or "").strip()
-    if not text:
-        raise SystemExit("Type an answer first.")
-    if "\x00" in text or len(text) > MAX_ANSWER:
-        raise SystemExit(f"An answer is plain text of at most {MAX_ANSWER} characters.")
+    text = _answer_text(a.text)
     question = runner.open_question(run_dir, tid, state)
     if question is None:
         raise SystemExit(f"{ref} has no planner's question to answer.")
@@ -2210,6 +2237,369 @@ def cmd_answer(a) -> None:
     else:
         started = detach_run(p, run, ["--only", tid] if isinstance(read().get("only"), list) else [])
     print(json.dumps({**started, "ticket": tid, "answered": True, "taken": False}))
+
+
+def _answer_text(raw: str | None) -> str:
+    text = (raw or "").strip()
+    if not text:
+        raise SystemExit("Type an answer first.")
+    if "\x00" in text or len(text) > MAX_ANSWER:
+        raise SystemExit(f"An answer is plain text of at most {MAX_ANSWER} characters.")
+    return text
+
+
+# --- plan jobs: a planner drafts tickets, the person decides on each ----------------------------------
+#
+# `plan BRIEF` starts a job in `runs/plan-<time>/` (job.json, `runner.Job`, of kind plan; never a
+# run.json). One planner agent reads the project brief, the Backlog and Ready tickets and the person's
+# brief, and its drafts go to `drafts.json` ({id: draft-N, title, why, description, labels, blockedBy,
+# replaces}), capped and checked here: the agent's text is untrusted. A planner that needs a decision
+# asks one question (job.json's `question`, phase `waiting`); `answer JOB -- TEXT` records the reply in
+# `plan.answers.json` (`runner.add_answer`, as for a ticket) and starts the job again, which plans under
+# `plana<k>` with every answer in its prompt, so a replay reads the cached result. Once the job has
+# finished, `draft JOB ID accept|edit|drop` records the person's decision in `decisions.json`, which only
+# this CLI writes, and `draft JOB --add` adds the accepted drafts to the tracker's backlog, recording each
+# new ticket against its draft as it goes, so a rerun adds nothing twice.
+
+MAX_DRAFTS = 12
+MAX_WHY = 500
+MAX_OPTIONS = 4
+DRAFT_ID = re.compile(r"draft-([0-9]+)")
+DRAFT_VERBS = ("accept", "drop", "edit")
+
+
+def _is_plan_job(d: Path, job_id: str | None) -> bool:
+    import runner
+    if not job_id or "/" in job_id or job_id in (".", ".."):
+        return False
+    return runner.Job(d / job_id).state().get("kind") == "plan" if (d / job_id / runner.JOB_FILE).is_file() else False
+
+
+def plan_jobs(p: Project) -> list[dict]:
+    import runmodel
+    return [j for j in runmodel.jobs(runs_dir(p)) if j["kind"] == "plan"]
+
+
+def _line(text, cap: int) -> str:
+    """Untrusted text as one line of at most `cap` characters."""
+    return " ".join(str(text or "").replace("\x00", "").split())[:cap]
+
+
+def normalize_drafts(raw, on_board: set[str], backlog: set[str], norm: Callable[[str], str]) -> list[dict]:
+    """The planner's drafts as the job keeps them: at most MAX_DRAFTS, each `draft-<its place>`, with a
+    one-line title (a draft without one is left out), capped text and labels, `blockedBy` only other
+    drafts it kept or tickets on the board, and `replaces` only a Backlog ticket no earlier draft took."""
+    items = [x for x in (raw if isinstance(raw, list) else [])[:MAX_DRAFTS]]
+    kept = {f"draft-{i}" for i, x in enumerate(items, 1) if isinstance(x, dict) and _line(x.get("title"), MAX_TITLE)}
+    out, taken = [], set()
+    for i, x in enumerate(items, 1):
+        did = f"draft-{i}"
+        if did not in kept:
+            continue
+        blockers = []
+        for b in x.get("blockedBy") if isinstance(x.get("blockedBy"), list) else []:
+            if not isinstance(b, str) or not b.strip():
+                continue
+            m = DRAFT_ID.fullmatch(b.strip().lower())
+            if m:
+                bid = f"draft-{int(m.group(1))}"
+                if bid in kept and bid != did:
+                    blockers.append(bid)
+            elif norm(b.strip()) in on_board:
+                blockers.append(norm(b.strip()))
+        replaces = x.get("replaces")
+        replaces = norm(replaces.strip()) if isinstance(replaces, str) and replaces.strip() else None
+        if replaces not in backlog or replaces in taken:
+            replaces = None
+        if replaces:
+            taken.add(replaces)
+        labels = [_line(lb, MAX_LABEL) for lb in (x.get("labels") if isinstance(x.get("labels"), list) else [])
+                  if isinstance(lb, str)]
+        out.append({"id": did, "title": _line(x.get("title"), MAX_TITLE), "why": _line(x.get("why"), MAX_WHY),
+                    "description": str(x.get("description") or "").replace("\x00", "")[:MAX_DESC],
+                    "labels": list(dict.fromkeys(lb for lb in labels if lb))[:MAX_LABELS],
+                    "blockedBy": list(dict.fromkeys(blockers)), "replaces": replaces})
+    return out
+
+
+def _write_json(path: Path, data) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _read_json(path: Path, kind: type):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return kind()
+    return data if isinstance(data, kind) else kind()
+
+
+def draft_tickets(p: Project, s: Snapshot) -> tuple[str, set[str], set[str]]:
+    """What a planner reads of the board: the Backlog and Ready tickets, one line each; every id on
+    the board; and the Backlog's ids, which a draft may rewrite."""
+    t = s.tracker
+    ready = p.config["tracker"]["columns"]["ready"]
+    backlog = backlog_column(p)
+    shown = [c for c in s.board.cards if c["status"] in (ready, backlog)]
+    lines = [f"- {t.ref(c['id'])}: {_line(c['name'], MAX_TITLE)}"
+             + (f" [{', '.join(_line(x, MAX_LABEL) for x in c.get('labels') or [])}]" if c.get("labels") else "")
+             + (" (Backlog)" if c["status"] == backlog else " (Ready)") for c in shown]
+    return ("\n".join(lines) or "(none)", {c["id"] for c in s.board.cards},
+            {c["id"] for c in s.board.cards if backlog and c["status"] == backlog})
+
+
+def plan_through(p: Project, job) -> dict:
+    """A plan job's planner call, and what follows from its answer: the job waits on its question, or
+    its drafts go to drafts.json and it finishes. The job's state at the end."""
+    import adapters
+    import runmodel
+    import runner
+    st = job.state()
+    answers = runner.read_answers(job.dir, "plan")
+    label = f"plana{len(answers)}" if answers else "plan"
+    _step(job, label, "running")
+    try:
+        s = snapshot(p)
+        (p.dir / "brief.md").write_text(brief(p, s))
+        tickets, on_board, backlog = draft_tickets(p, s)
+        cached = job.dir / f"{label}.json"
+        if cached.is_file():
+            result = json.loads(cached.read_text())
+            result.pop("usage", None)
+        else:
+            tool = p.config["agents"].get("plan") or p.config["agents"].get("default") or "claude"
+            prompt = runner.render("draft", briefPath=str(p.dir / "brief.md"), brief=st.get("brief") or "", tickets=tickets,
+                                   knowledgeNote=runner.knowledge_index_note(run_project(p)["knowledgeIndex"]),
+                                   answersNote=runner.answers_note(answers, "drafting these tickets"))
+            (job.dir / f"{label}.prompt.md").write_text(prompt)
+            job.log(f"{label} ({tool})")
+            result = adapters.run_agent(tool=tool, prompt=prompt, schema=runner.SCHEMAS["drafts"], cwd=p.root, mode="read",
+                                        model=p.config["agentModels"].get(tool), extra_args=p.config["agentArgs"].get(tool),
+                                        timeout=p.config["agentTimeoutMinutes"] * 60, log_path=job.dir / f"{label}.log")
+            usage = result.pop("usage", None)
+            cached.write_text(json.dumps({**result, "usage": usage} if usage else result, indent=2))
+            if isinstance(usage, dict):
+                had = job.state().get("usage") or {}
+                cost = usage.get("costUsd") if runmodel.is_num(usage.get("costUsd")) else None
+                job.update(usage={"tokens": (had.get("tokens") or 0) + runmodel.tokens_of(usage),
+                                  "costUsd": (had.get("costUsd") or 0) + cost if cost is not None else had.get("costUsd")})
+        if not isinstance(result, dict):
+            raise RuntimeError("The planner gave no answer.")
+        if result.get("feasible") is False:
+            text = str(result.get("question") or result.get("summary") or "").replace("\x00", "").strip()[:MAX_ANSWER]
+            if not text:
+                raise RuntimeError("The planner could not draft and asked nothing.")
+            options = [_line(o, 200) for o in result.get("options") or [] if isinstance(o, str) and _line(o, 200)][:MAX_OPTIONS]
+            _step(job, label, "done", "asked a question")
+            job.log(f"{label} asks: {text.splitlines()[0]}")
+            return job.update(phase="waiting", question={"text": text, "options": options, "plan": label})
+        drafts = normalize_drafts(result.get("drafts"), on_board, backlog, s.tracker.norm_id)
+        _write_json(job.dir / "drafts.json", drafts)
+        _step(job, label, "done", f"{len(drafts)} draft{'' if len(drafts) == 1 else 's'}")
+        job.log(f"{label}: {len(drafts)} draft(s)")
+        return job.update(phase="finished", outcome="drafted", finished=runner.now(), question=None,
+                          summary=_line(result.get("summary"), MAX_WHY))
+    except BaseException as e:  # noqa: BLE001 - SystemExit too: whatever went wrong is the job's error
+        _fail(job, label, _why(e))
+        if not isinstance(e, Exception):
+            raise
+        return job.state()
+
+
+def cmd_plan(a) -> None:
+    """A plan job: one planner drafts the tickets that deliver a brief, for the person to accept, edit
+    or drop on the board (`draft`).
+
+    plan [--detach] -- BRIEF   start a plan job in a new `runs/plan-<time>` folder; --detach runs it
+                               in the background and prints {job, pid, log} at once"""
+    import runner
+    import stacking
+    p = require_project(a.config)
+    if a.job:  # the background half of --detach, and of an answer
+        d = runs_dir(p)
+        if not _is_plan_job(d, a.job):
+            raise SystemExit(f"No plan job {a.job}.")
+        job = runner.Job(d / a.job)
+        _wait(lambda: job.state().get("pid") == os.getpid())  # the parent records this process first
+        job.update(pid=os.getpid())
+        if job.state().get("phase") != "plan":
+            raise SystemExit(f"Plan job {a.job} has nothing to do ({job.state().get('phase')}).")
+        plan_through(p, job)
+        return
+    text = (a.brief or "").strip()
+    if not text or len(text) > MAX_BRIEF or "\x00" in text:
+        raise SystemExit(f"A brief is text of 1 to {MAX_BRIEF} characters.")
+    busy = next((j for j in plan_jobs(p) if j["state"] in ("running", "waiting")), None)
+    if busy:
+        raise SystemExit(f"Plan job {busy['id']} is still {busy['state']}; " +
+                         ("answer its question first." if busy["state"] == "waiting" else "wait for it to finish."))
+    job = runner.Job(stacking.new_job_dir(p.dir, "plan"))
+    job.update(id=job.id, kind="plan", created=runner.now(), createdTs=time.time(), brief=text, pid=os.getpid(),
+               phase="plan", steps=[], usage={"tokens": 0, "costUsd": None}, outcome=None, finished=None, error=None,
+               question=None)
+    job.log(f"plan {job.id}: {_line(text, 120)}")
+    if a.detach:
+        pid = detach(p, ["plan", "--job", job.id], job.dir)
+        job.update(pid=pid)
+        print(json.dumps({"job": job.id, "pid": pid, "log": str(job.dir / "log.txt")}))
+        return
+    st = plan_through(p, job)
+    print_json({"job": job.id, "phase": st.get("phase"), "outcome": st.get("outcome"), "question": st.get("question"),
+                "drafts": _read_json(job.dir / "drafts.json", list), "error": st.get("error")})
+    if st.get("phase") == "failed":
+        raise SystemExit(1)
+
+
+def answer_plan_job(p: Project, a) -> None:
+    """`answer JOB -- TEXT` for a plan job waiting on its planner's question: record the answer and
+    start the job again, which plans with it."""
+    import runner
+    if a.ticket is not None:
+        raise SystemExit(f"Plan job {a.run} has no tickets: answer {a.run} -- TEXT.")
+    text = _answer_text(a.text)
+    job = runner.Job(runs_dir(p) / a.run)
+    st = job.state()
+    q = st.get("question")
+    if st.get("phase") != "waiting" or not isinstance(q, dict) or not q.get("text") or not q.get("plan"):
+        raise SystemExit(f"Plan job {a.run} has no question to answer.")
+    runner.add_answer(job.dir, "plan", q, text)
+    job.update(phase="plan", pid=os.getpid())  # claimed: a second answer is refused
+    job.log(f"answered: {_line(text, 120)}")
+    pid = detach(p, ["plan", "--job", job.id], job.dir)
+    job.update(pid=pid)
+    print(json.dumps({"job": job.id, "pid": pid, "answered": True}))
+
+
+def _drafts_of(job) -> tuple[list[dict], dict]:
+    """A finished plan job's drafts and the decisions on them, or SystemExit when it has none yet."""
+    st = job.state()
+    if st.get("phase") != "finished" or st.get("outcome") != "drafted":
+        raise SystemExit(f"Plan job {job.id} has no drafts to decide on yet ({st.get('phase') or 'unknown'}).")
+    drafts = [d for d in _read_json(job.dir / "drafts.json", list) if isinstance(d, dict) and d.get("id")]
+    return drafts, _read_json(job.dir / "decisions.json", dict)
+
+
+def _decided(d: dict, decision: dict) -> dict:
+    """A draft with the person's edits in place."""
+    return {**d, **{k: decision[k] for k in ("title", "description", "labels") if k in decision}}
+
+
+def add_drafts(p: Project, job) -> dict:
+    """Add a plan job's accepted drafts to the tracker's backlog, those a draft blocks after the drafts
+    it waits for; a draft that `replaces` a ticket still in the Backlog rewrites it instead. Each new
+    ticket is recorded on its draft as soon as it exists. {added, rewritten, warnings}."""
+    drafts, decisions = _drafts_of(job)
+    t, column = creating(p)
+    by = {d["id"]: d for d in drafts}
+    status = lambda did: (decisions.get(did) or {}).get("status") or "proposed"  # noqa: E731
+    made = {did: x["ticket"]["id"] for did, x in decisions.items()
+            if isinstance(x, dict) and isinstance(x.get("ticket"), dict) and x["ticket"].get("id")}
+    todo = [d for d in drafts if status(d["id"]) in ("accepted", "edited") and d["id"] not in made]
+    if not todo:
+        raise SystemExit("No accepted drafts to add.")
+    cards = t.fetch().cards
+    on_board = {c["id"] for c in cards}
+    in_backlog = {c["id"] for c in cards if c.get("status") == column}
+    warnings: list[str] = []
+    final = {}
+    for d in todo:
+        title, desc, labels = check_ticket(*(_decided(d, decisions.get(d["id"]) or {})[k] for k in ("title", "description", "labels")))
+        final[d["id"]] = {"title": title, "desc": desc, "labels": labels}
+    going = {d["id"] for d in todo}
+    waits: dict[str, list[str]] = {}
+    for d in todo:
+        waits[d["id"]] = []
+        for b in d.get("blockedBy") or []:
+            if b in going:
+                waits[d["id"]].append(b)
+            elif DRAFT_ID.fullmatch(b) and b not in made:
+                warnings.append(f"{d['id']} waits for {b}, which is not accepted: it is added without that blocker.")
+            elif not DRAFT_ID.fullmatch(b) and b not in on_board:
+                warnings.append(f"{d['id']} waits for {t.ref(b)}, which is no longer on the board: it is left out.")
+    order: list[str] = []
+    left = [d["id"] for d in todo]
+    while left:
+        free = [did for did in left if all(b in order for b in waits[did])]
+        if not free:
+            raise SystemExit("These drafts wait for each other: " + ", ".join(left) + ". Edit or drop one first.")
+        order += free
+        left = [did for did in left if did not in free]
+    added, rewritten = [], []
+    for did in order:
+        d, f = by[did], final[did]
+        blockers = []
+        for b in d.get("blockedBy") or []:
+            if DRAFT_ID.fullmatch(b):
+                if b in made:
+                    blockers.append(made[b])
+            elif b in on_board:
+                blockers.append(b)
+        blockers = list(dict.fromkeys(blockers))
+        replaces = d.get("replaces")
+        if replaces and replaces in in_backlog:
+            got = t.rewrite(replaces, f["title"], f["desc"], f["labels"], [b for b in blockers if b != replaces])
+            rewritten.append({"draft": did, "id": got["id"], "ref": got["ref"]})
+        else:
+            if replaces:
+                warnings.append(f"{did} rewrites {t.ref(replaces)}, which left the Backlog: it is added as a new ticket.")
+            got = t.create(f["title"], f["desc"], f["labels"], blockers, column)
+            added.append({"draft": did, "id": got["id"], "ref": got["ref"]})
+        made[did] = got["id"]
+        decisions = _read_json(job.dir / "decisions.json", dict)
+        decisions[did] = {**(decisions.get(did) or {"status": "accepted"}), "ticket": {"id": got["id"], "ref": got["ref"]}}
+        _write_json(job.dir / "decisions.json", decisions)
+    job.log(f"added {len(added)} ticket(s), rewrote {len(rewritten)}")
+    return {"job": job.id, "added": added, "rewritten": rewritten, "warnings": warnings, "column": column}
+
+
+def cmd_draft(a) -> None:
+    """Decide on a finished plan job's drafts, or add the accepted ones to the tracker.
+
+    draft JOB ID accept|drop             accept or drop a draft
+    draft JOB ID edit [--title=T] [--desc=D] [--label=L]...
+                                         change it (an edited draft is accepted); `--label=` alone clears its labels
+    draft JOB --add                      add the accepted drafts to the backlog; prints {added, rewritten, warnings}"""
+    import runner
+    p = require_project(a.config)
+    d = runs_dir(p)
+    if not _is_plan_job(d, a.job):
+        raise SystemExit(f"No plan job {a.job}.")
+    job = runner.Job(d / a.job)
+    if a.add:
+        if a.draft or a.verb or a.title is not None or a.desc is not None or a.label is not None:
+            raise SystemExit("--add takes only the job.")
+        print(json.dumps(add_drafts(p, job), ensure_ascii=False))
+        return
+    if not a.draft or a.verb not in DRAFT_VERBS:
+        raise SystemExit("Say what to do with which draft: draft JOB ID accept|drop|edit, or draft JOB --add.")
+    if a.verb != "edit" and (a.title is not None or a.desc is not None or a.label is not None):
+        raise SystemExit("Only edit takes --title, --desc and --label.")
+    drafts, decisions = _drafts_of(job)
+    draft = next((x for x in drafts if x["id"] == a.draft), None)
+    if draft is None:
+        raise SystemExit(f"Plan job {a.job} has no draft {a.draft}.")
+    have = decisions.get(draft["id"]) if isinstance(decisions.get(draft["id"]), dict) else {}
+    if have.get("ticket"):
+        raise SystemExit(f"{draft['id']} was added as {have['ticket'].get('ref')} already.")
+    edits = {k: have[k] for k in ("title", "description", "labels") if k in have}
+    if a.verb == "edit":
+        if a.title is None and a.desc is None and a.label is None:
+            raise SystemExit("Edit takes --title, --desc or --label.")
+        merged_ = _decided(draft, edits)
+        title, desc, labels = check_ticket(merged_["title"] if a.title is None else a.title,
+                                           merged_["description"] if a.desc is None else a.desc,
+                                           merged_["labels"] if a.label is None else a.label)
+        edits = {"title": title, "description": desc, "labels": labels}
+        decision = {"status": "edited", **edits}
+    elif a.verb == "accept":
+        decision = {"status": "edited" if edits else "accepted", **edits}
+    else:
+        decision = {"status": "dropped", **edits}
+    decisions[draft["id"]] = decision
+    _write_json(job.dir / "decisions.json", decisions)
+    print(json.dumps({"job": job.id, "draft": draft["id"], **decision}, ensure_ascii=False))
 
 
 def cmd_status(a) -> None:
@@ -2582,11 +2972,26 @@ MAX_TITLE = 200
 MAX_DESC = 20000
 MAX_LABELS = 20
 MAX_LABEL = 50
+MAX_BRIEF = 4000  # characters in a plan job's brief
 
 
-def cmd_create(a) -> None:
-    """Add a ticket to the tracker's backlog column and print {id, ref, column} as one JSON line."""
-    p = require_project(a.config)
+def check_ticket(title: str, desc: str, labels: list[str]) -> tuple[str, str, list[str]]:
+    """A new ticket's title, description and labels as the tracker gets them (stripped, labels
+    deduplicated), or SystemExit with what is wrong: `create`'s rules, which an added draft follows too."""
+    title = (title or "").strip()
+    if not title or len(title) > MAX_TITLE or "\n" in title or "\r" in title or "\x00" in title:
+        raise SystemExit(f"A title is one line of 1 to {MAX_TITLE} characters.")
+    desc = desc or ""
+    if len(desc) > MAX_DESC or "\x00" in desc:
+        raise SystemExit(f"A description is text of at most {MAX_DESC} characters.")
+    labels = list(dict.fromkeys(x.strip() for x in labels or [] if x.strip()))
+    if len(labels) > MAX_LABELS or any(len(x) > MAX_LABEL or "\n" in x or "\r" in x or "\x00" in x for x in labels):
+        raise SystemExit(f"Labels are at most {MAX_LABELS}, each one line of at most {MAX_LABEL} characters.")
+    return title, desc, labels
+
+
+def creating(p: Project) -> tuple[Tracker, str]:
+    """The tracker and its backlog column, when it can add tickets; else SystemExit with why not."""
     t = tracker_for(p)
     if (reason := t.cannot_create()):
         raise SystemExit(reason)
@@ -2595,15 +3000,14 @@ def cmd_create(a) -> None:
         raise SystemExit("New tickets go to the backlog column: set tracker.columns.backlog in the config.")
     if (missing := t.missing_creds()):
         raise SystemExit(f"Cannot create: {missing}")
-    title = (a.title or "").strip()
-    if not title or len(title) > MAX_TITLE or "\n" in title or "\x00" in title:
-        raise SystemExit(f"A title is one line of 1 to {MAX_TITLE} characters.")
-    desc = a.desc or ""
-    if len(desc) > MAX_DESC or "\x00" in desc:
-        raise SystemExit(f"A description is text of at most {MAX_DESC} characters.")
-    labels = list(dict.fromkeys(x.strip() for x in a.label or [] if x.strip()))
-    if len(labels) > MAX_LABELS or any(len(x) > MAX_LABEL or "\n" in x or "\x00" in x for x in labels):
-        raise SystemExit(f"Labels are at most {MAX_LABELS}, each one line of at most {MAX_LABEL} characters.")
+    return t, column
+
+
+def cmd_create(a) -> None:
+    """Add a ticket to the tracker's backlog column and print {id, ref, column} as one JSON line."""
+    p = require_project(a.config)
+    t, column = creating(p)
+    title, desc, labels = check_ticket(a.title, a.desc, a.label)
     got = t.create(title, desc, labels, [b.strip() for b in a.blocker or [] if b.strip()], column)
     print(json.dumps({"id": got["id"], "ref": got["ref"], "column": column}, ensure_ascii=False))
 
@@ -2629,8 +3033,19 @@ def main(argv: list[str] | None = None) -> None:
     x.add_argument("--build", action="store_true", help="with --resume: carry a --plan run on into implementation")
     x.add_argument("--only", action="append", metavar="ID", help="with --resume: run only this ticket of the run again")
     x.set_defaults(fn=cmd_run)
-    x = sub.add_parser("answer", help="answer the planner's question a ticket of a run waits on; it plans again with it")
-    x.add_argument("run"); x.add_argument("ticket"); x.add_argument("text"); x.set_defaults(fn=cmd_answer)
+    x = sub.add_parser("answer", help="answer the planner's question a ticket of a run, or a plan job, waits on; it plans again with it")
+    x.add_argument("run", help="the run, or the plan job"); x.add_argument("ticket", nargs="?", help="the ticket (not for a plan job)")
+    x.add_argument("text"); x.set_defaults(fn=cmd_answer)
+    x = sub.add_parser("plan", help="start a plan job: a planner drafts tickets for a brief, to accept, edit or drop (draft)")
+    x.add_argument("brief", nargs="?", help="what the tickets should deliver (put -- before it)")
+    x.add_argument("--detach", action="store_true", help="run the job in the background")
+    x.add_argument("--job", help=argparse.SUPPRESS)  # the child of --detach: the job to carry on
+    x.set_defaults(fn=cmd_plan)
+    x = sub.add_parser("draft", help="accept, edit or drop a plan job's draft, or add the accepted ones to the backlog")
+    x.add_argument("job"); x.add_argument("draft", nargs="?"); x.add_argument("verb", nargs="?", metavar="accept|drop|edit")
+    x.add_argument("--title"); x.add_argument("--desc"); x.add_argument("--label", action="append", metavar="L")
+    x.add_argument("--add", action="store_true", help="add the accepted drafts to the tracker's backlog")
+    x.set_defaults(fn=cmd_draft)
     x = sub.add_parser("stop", help="stop a run, or one ticket's chain; the run stays resumable")
     x.add_argument("run", nargs="?"); x.add_argument("--ticket", help="stop this ticket only"); x.set_defaults(fn=cmd_stop)
     x = sub.add_parser("stack", help="internal, for the ship skill: build the PR stacks of the ready tickets")

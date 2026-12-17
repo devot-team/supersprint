@@ -313,12 +313,15 @@ def run_of(row: dict, snap: dict, kind: str | None) -> dict:
 # --- actions ---------------------------------------------------------------------------------------
 
 def _context(a: screens.Action, snap: dict | None, target: dict | None, ready: list[str], refs: str,
-             ship: dict | None = None, tracker: dict | None = None) -> screens.Context:
+             ship: dict | None = None, tracker: dict | None = None, planning: dict | None = None) -> screens.Context:
     """The context of an action: a board action on the chosen tickets, a ship on the tickets to ship
     (`ship`: {chosen, refs, squash, shown, running}, `running` the ship job running, as the board
     shows it), one of the board page's own (a new ticket, a move: `tracker` is the project's, and
-    `target` the board's ticket), or a run action on the newest run."""
+    `target` the board's ticket; Plan tickets: the plan job still `planning`, as the board shows it),
+    or a run action on the newest run."""
     ship = ship or {}
+    if a.id == "plan-job":
+        return screens.Context("page", None, planning, tracker=tracker)
     if a.screens == screens.PAGE:
         return screens.Context("page", None, target, tracker=tracker)
     if a.id == "ship":
@@ -374,7 +377,7 @@ def board_action(a: screens.Action, c: screens.Context, enabled: bool) -> dict:
     its confirmation shows (`shown`) as a fingerprint, which the page sends back with it, so that it
     runs only when the server still shows the same."""
     inputs = [dict(TICKETS_INPUT)] if a.id in ("start", "plan") else [dict(i) for i in a.inputs]
-    return {"id": a.id, "label": _cap(a.label(c).strip()), "scope": "ticket" if a.on_ticket else "board",
+    return {"id": a.id, "label": _cap(a.label(c).strip()), "scope": a.scope or ("ticket" if a.on_ticket else "board"),
             "enabled": enabled, "reason": None if enabled else a.why_not(c),
             "confirm": a.sentence(c) if a.confirm else None, "inputs": inputs,
             **({"confirms": stacking.digest(c.shown) if c.shown else None} if a.page_only else {})}
@@ -419,7 +422,7 @@ def move_actions(t: dict, ref: str, tracker: dict | None) -> list[str]:
     if t["column"] not in ("backlog", "ready"):
         return []
     c = screens.Context("page", None, move_target(t, ref), tracker=tracker)
-    return [a.id for a in screens.ACTIONS if a.screens == screens.PAGE and a.on_ticket and a.applies(c)]
+    return [a.id for a in screens.ACTIONS if a.screens == screens.PAGE and a.on_ticket and not a.scope and a.applies(c)]
 
 
 def with_question(target: dict | None, question: dict | None) -> dict | None:
@@ -530,6 +533,91 @@ def ship_attention(j: dict, ref: Callable[[str], str]) -> dict | None:
             "actions": []}
 
 
+# --- a plan job and its drafts ---------------------------------------------------------------------
+
+PLAN_TITLE = 60  # characters of the brief in a plan job's title
+
+
+def _brief_title(brief: str) -> str:
+    line = " ".join(str(brief or "").split())
+    return line if len(line) <= PLAN_TITLE else line[:PLAN_TITLE - 1].rstrip() + "…"
+
+
+def _accepted(j: dict) -> int:
+    """How many of a plan job's drafts are accepted (or edited) and not added yet."""
+    return sum(1 for d in j.get("drafts") or [] if d["status"] in ("accepted", "edited") and not d["ticket"])
+
+
+def _asks(j: dict) -> bool:
+    """Whether a plan job waits on its planner's question."""
+    return j["state"] == "waiting" and bool(j.get("question"))
+
+
+def job_target(j: dict) -> dict:
+    """The target of an action on a plan job (`runmodel.jobs`): its question, and its accepted drafts."""
+    q = j.get("question") if _asks(j) else None
+    return {"kind": "job", "id": j["id"], "state": j["state"], "question": q is not None,
+            "answered": bool(q and q.get("answer")), "accepted": _accepted(j) if j["state"] == "finished" else 0}
+
+
+def draft_target(d: dict, job_id: str) -> dict:
+    """The target of an action on a draft: the board's draft, never the request's."""
+    return {"kind": "draft", "id": d["id"], "jobId": job_id, "status": d["status"], "title": d["title"], "ticket": d["ticket"]}
+
+
+def job_actions(target: dict, tracker: dict | None) -> list[str]:
+    """The ids of the job-scope actions that apply to a target (a draft, or a plan job)."""
+    c = screens.Context("page", None, target, tracker=tracker)
+    return [a.id for a in screens.ACTIONS if a.scope == "job" and a.applies(c)]
+
+
+def plan_job(j: dict, tracker: dict | None = None) -> dict:
+    """A plan job (`runmodel.jobs`) as a job of the board: no phases or progress, its brief as its
+    input and its drafts as its output, and the job actions that apply to it (adding its accepted drafts)."""
+    acts = [a for a in job_actions(job_target(j), tracker) if a != "answer-job"]  # the question's item offers that
+    return {"id": j["id"], "kind": "plan", "title": f"Plan: {_brief_title(j.get('brief') or '')}", "state": j["state"],
+            "startedMs": j["createdMs"], "finishedMs": j["finishedMs"], "progress": None,
+            "needsYou": 1 if _asks(j) and not j["question"].get("answer") else 0, "ticketIds": [], "phases": [],
+            "usage": dict(j.get("usage") or {"tokens": None, "costUsd": None}), "log": j["log"][-4:],
+            "input": {"brief": j.get("brief") or ""},
+            "output": {"drafts": [d["id"] for d in j.get("drafts") or []], "accepted": _accepted(j)}
+            if j["state"] == "finished" else None,
+            "actions": acts}
+
+
+def plan_attention(j: dict, tracker: dict | None = None) -> dict | None:
+    """The needs-you item of the newest plan job: its planner's question while it waits on it (answered
+    in place, as a ticket's is), or how it ended when it failed or its process died; else None."""
+    base = {"id": f"att-plan-{j['id']}", "ticketId": None, "jobId": j["id"]}
+    ends = [s["endMs"] for s in j.get("steps") or [] if isinstance(s.get("endMs"), int)]
+    since = max(ends) if ends else j["createdMs"]
+    if _asks(j):
+        q = j["question"]
+        return {**base, "kind": "question",
+                "title": "The planner has your answer" if q.get("answer") else "The planner has a question",
+                "detail": q["text"], "sinceMs": since, "options": list(q.get("options") or []), "answer": q.get("answer"),
+                "actions": job_actions(job_target(j), tracker)}
+    if j["state"] == "failed":
+        title, detail = "Planning failed", _sentence(j.get("error") or "The planner failed.")
+    elif j["state"] == "stopped":
+        title, detail = "The plan job stopped", "Its process ended while the planner was drafting. Plan the tickets again."
+    else:
+        return None
+    return {**base, "kind": "plan-failed", "title": title, "detail": detail,
+            "sinceMs": j["finishedMs"] or since, "actions": []}
+
+
+def drafts_of(plans: list[dict], tracker: dict | None = None) -> tuple[list[dict], dict | None]:
+    """(drafts, job): the drafts of the newest plan job that finished with drafts, while any of them is
+    still to decide on or to add (neither dropped nor added), each with its `jobId`, its `ticket` once
+    added, and the job actions that apply to it; and that job. ([], None) when there are none."""
+    done = next((j for j in reversed(plans) if j["state"] == "finished" and j.get("drafts")), None)
+    if done is None or all(d["status"] == "dropped" or d["ticket"] for d in done["drafts"]):
+        return [], None
+    out = [{**d, "jobId": done["id"], "actions": job_actions(draft_target(d, done["id"]), tracker)} for d in done["drafts"]]
+    return out, done
+
+
 def board(cards: list[dict] | None, notes: list[dict] | None, stack: dict | None, snaps: list[dict],
           checks: dict[str, list[dict]], details: dict[str, dict], project: dict, now_ms: int,
           shipped_cap: int = SHIPPED_CAP, questions: dict[str, dict] | None = None, jobs: list[dict] | None = None) -> dict:
@@ -537,10 +625,14 @@ def board(cards: list[dict] | None, notes: list[dict] | None, stack: dict | None
     plan (each None when it could not be read), `snaps` the runs' snapshots, the newest last, and
     `checks`, `details` and `questions` the latest checks, the detail and the planner's open question
     of the newest run's tickets that need you (`gather`). `jobs` are the jobs that are not sprint runs
-    (`runmodel.jobs`), oldest first: today, ships."""
+    (`runmodel.jobs`), oldest first: ships and plan jobs."""
     questions = questions or {}
     tracker = project.get("tracker") if isinstance(project, dict) else None
     ships = [j for j in jobs or [] if j.get("kind") == "ship"]
+    plans = [j for j in jobs or [] if j.get("kind") == "plan"]
+    newest_plan = plans[-1] if plans else None
+    planning = next((j for j in reversed(plans) if j["state"] in ("running", "waiting")), None)
+    drafts, drafted = drafts_of(plans, tracker)
     newest_ship = ships[-1] if ships else None
     cards = [c for c in cards or [] if c.get("id")]
     notes = [n for n in notes or [] if n.get("id")]
@@ -708,13 +800,23 @@ def board(cards: list[dict] | None, notes: list[dict] | None, stack: dict | None
     # The ship jobs the board shows: the newest, and any still running.
     ship_jobs = [ship_job(j) for j in ships if j is newest_ship or j["state"] == "running"]
     ship = ship_context(tickets, ship_stacks, squash, ship_jobs, ref)
+    # The plan jobs the board shows: the newest, any still running or waiting, and the one whose drafts it shows.
+    plan_jobs = [plan_job(j, tracker) for j in plans if j is newest_plan or j is planning or j is drafted]
+    plan_item = plan_attention(newest_plan, tracker) if newest_plan else None
+    if plan_item and plan_item["kind"] == "plan-failed" and newest and (newest["startedMs"] or 0) > newest_plan["createdMs"]:
+        plan_item = None  # a sprint run started since: that is what the board is about now
+    planning_job = next((x for x in plan_jobs if planning and x["id"] == planning["id"]), None)
+    offered_on = [*drafts, *plan_jobs, *([plan_item] if plan_item else [])]
     actions = []
     for a in screens.ACTIONS:
-        if a.on_ticket:
+        if a.scope == "job":
+            c = _context(a, newest, None, [], "", tracker=tracker)
+            actions.append(board_action(a, c, any(a.id in x["actions"] for x in offered_on)))
+        elif a.on_ticket:
             c = _context(a, newest, None, [], "", tracker=tracker)
             actions.append(board_action(a, c, any(a.id in t["actions"] for t in tickets)))
         else:
-            c = _context(a, newest, None, ready, refs, ship, tracker)
+            c = _context(a, newest, None, ready, refs, ship, tracker, planning_job)
             actions.append(board_action(a, c, a.applies(c)))
 
     # What the newest ship needs: unless a sprint run started after it, which is what the board is about now.
@@ -722,6 +824,8 @@ def board(cards: list[dict] | None, notes: list[dict] | None, stack: dict | None
         item = ship_attention(newest_ship, ref)
         if item:
             attention.insert(1 if attention and attention[0]["kind"] == "stopped" else 0, item)
+    if plan_item:
+        attention.append(plan_item)
 
     # The glance and the jobs.
     on_board = {t["id"]: t["column"] for t in tickets}
@@ -738,6 +842,10 @@ def board(cards: list[dict] | None, notes: list[dict] | None, stack: dict | None
             headline = "Shipping · building the PR stacks" + (f" of {_plural(n, 'ticket')}" if n else "")
         glance = {"state": active["state"], "headline": headline, "progress": job["progress"], "needsYou": len(attention),
                   "etaMs": None, "jobId": active["id"]}
+    elif planning and (newest is None or newest["liveness"] not in LIVE):
+        headline = "Planning · the planner asks" if planning["state"] == "waiting" else "Planning · drafting tickets"
+        glance = {"state": planning["state"], "headline": headline, "progress": None, "needsYou": len(attention),
+                  "etaMs": None, "jobId": planning["id"]}
     elif newest is None or (newest["liveness"] == "finished" and not waiting):
         n = len(ready)
         glance = {"state": "idle", "headline": f"{_plural(n, 'ticket')} ready · nothing running", "progress": None,
@@ -757,7 +865,7 @@ def board(cards: list[dict] | None, notes: list[dict] | None, stack: dict | None
             headline = "Run finished · " + ", ".join(p for p in parts if p)
         glance = {"state": state, "headline": headline, "progress": newest["progress"], "needsYou": len(attention),
                   "etaMs": newest["estimateMs"], "jobId": newest["runId"]}
-    jobs_out = [_job(s) for s in snaps if s is newest or s["liveness"] in LIVE] + ship_jobs
+    jobs_out = [_job(s) for s in snaps if s is newest or s["liveness"] in LIVE] + ship_jobs + plan_jobs
     jobs_out.sort(key=lambda j: j["startedMs"] or 0, reverse=True)
 
     history = []
@@ -773,6 +881,13 @@ def board(cards: list[dict] | None, notes: list[dict] | None, stack: dict | None
                         "durationMs": max(0, end - done["createdMs"]), "costUsd": None, "tickets": shown["ticketIds"],
                         "ready": 0, "needsYou": 0, "kind": "ship", "title": shown["title"], "finishedMs": done["finishedMs"],
                         "prs": len(shown["output"]["shipped"]) if shown["output"] else 0})
+    for ended in (j for j in plans if j["state"] in ("finished", "failed", "stopped")):  # the plan jobs that ended
+        end = ended["finishedMs"] or now_ms
+        history.append({"id": ended["id"], "outcome": ended["outcome"] or ended["state"], "startedMs": ended["createdMs"],
+                        "durationMs": max(0, end - ended["createdMs"]), "costUsd": (ended.get("usage") or {}).get("costUsd"),
+                        "tickets": [], "ready": 0, "needsYou": 0, "kind": "plan",
+                        "title": f"Plan: {_brief_title(ended.get('brief') or '')}", "finishedMs": ended["finishedMs"],
+                        "drafts": len(ended.get("drafts") or [])})
     history.sort(key=lambda h: h["startedMs"] or 0, reverse=True)
 
     return {
@@ -784,7 +899,7 @@ def board(cards: list[dict] | None, notes: list[dict] | None, stack: dict | None
         "attention": attention,
         "jobs": jobs_out,
         "ship": {"canShip": any(t["column"] == "to-ship" for t in tickets), "stacks": ship_stacks, "squash": squash},
-        "drafts": [],
+        "drafts": drafts,
         "actions": actions,
         "history": history,
         "errors": [],
@@ -807,6 +922,31 @@ def action_context(b: dict, inputs: dict, snap: dict | None, action_id: str,
     if not offered.get("enabled"):
         return offered.get("reason") or "That can't run now."
     asked = list(dict.fromkeys(tickets or []))
+    tracker = (b.get("project") or {}).get("tracker")
+    if action.scope == "job":
+        # On a draft or a plan job: exactly one id, found in the board's own lists, which give the target.
+        if len(asked) != 1:
+            return "Pick one draft or plan job."
+        x = asked[0]
+        draft = next((d for d in b.get("drafts") or [] if d.get("id") == x), None)
+        job = next((j for j in b.get("jobs") or [] if j.get("kind") == "plan" and j.get("id") == x), None)
+        item = next((a for a in b.get("attention") or [] if a.get("jobId") == x and a.get("ticketId") is None
+                     and a.get("kind") == "question"), None)
+        if draft is not None:
+            target, offered_here = draft_target(draft, draft["jobId"]), draft.get("actions") or []
+        elif job is not None:
+            asks = item is not None
+            target = {"kind": "job", "id": job["id"], "state": job["state"], "question": asks,
+                      "answered": bool(asks and item.get("answer")), "accepted": (job.get("output") or {}).get("accepted") or 0}
+            offered_here = [*(job.get("actions") or []), *((item or {}).get("actions") or [])]
+        else:
+            return f"{x} is not a draft or a plan job on the board."
+        c = screens.Context("page", None, target, tracker=tracker)
+        if action_id not in offered_here:
+            return action.why_not(c) if action.why_not else "That can't run on this draft."
+        if not action.applies(c):
+            return action.why_not(c) if action.why_not else "That can't run now."
+        return action, c
     on_board = {t["id"]: t for t in b.get("tickets") or []}
     missing = [t for t in asked if t not in on_board]
     if missing:
@@ -824,12 +964,12 @@ def action_context(b: dict, inputs: dict, snap: dict | None, action_id: str,
         ship = ship_context(b["tickets"], got.get("stacks") or [], got.get("squash") or [], b.get("jobs") or [], ref, asked)
         c = _context(action, snap, None, [], "", ship)
     elif action.screens == screens.PAGE:
-        # The board page's own: a new ticket takes none; a move takes one ticket whose card lists it.
-        tracker = (b.get("project") or {}).get("tracker")
+        # The board page's own: a new ticket and Plan tickets take none; a move takes one ticket whose card lists it.
         if not action.on_ticket:
             if asked:
                 return "This action takes no tickets."
-            c = _context(action, snap, None, [], "", tracker=tracker)
+            planning = next((j for j in b.get("jobs") or [] if j.get("kind") == "plan" and j.get("state") in ("running", "waiting")), None)
+            c = _context(action, snap, None, [], "", tracker=tracker, planning=planning)
         else:
             if len(asked) != 1:
                 return "Pick one ticket."
