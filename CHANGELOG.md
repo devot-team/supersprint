@@ -7,6 +7,12 @@ minor version can change configuration keys, and its entry says how to update.
 
 ### Added
 
+- **The dashboard starts with a run.** `run --detach` (what the sprint skill runs, and the board's
+  Start) starts the web dashboard when none is running, opens the board in the browser, and names
+  its address in its output; the sprint skill gives it to you. A dashboard already running is
+  reused, and no page opens again. Turn it off with `"dashboard": {"autostart": false}` in the
+  config, or `SUPERSPRINT_DASHBOARD=off` (CI); `"open": false` starts it without opening the page.
+
 - **`supersprint.py board`: the board as data for the dashboard.** It prints the whole board as one
   JSON document: six columns (backlog, ready, running, needs you, to ship, shipped), each card with
   four pipeline dots and one status line in words ("Review round 1 · 2 of 3 lenses", "Stack 2 of 2 ·

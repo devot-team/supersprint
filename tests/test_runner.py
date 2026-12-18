@@ -803,7 +803,8 @@ class RunCommandTest(unittest.TestCase):
             started.append(cmd)
             return Started()
 
-        with unittest.mock.patch.object(al.subprocess, "Popen", popen):
+        with unittest.mock.patch.object(al.subprocess, "Popen", popen), \
+                unittest.mock.patch.dict(os.environ, {"SUPERSPRINT_DASHBOARD": "off"}):  # the run's child only
             out = json.loads(self.cli(*argv))
         return out, started
 
