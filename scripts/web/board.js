@@ -29,13 +29,19 @@
 'use strict'
 
 const COLUMNS = [
-  ['backlog', 'Backlog'],
-  ['ready', 'Ready'],
-  ['running', 'Running'],
-  ['needs-you', 'Needs you'],
-  ['to-ship', 'To ship'],
-  ['shipped', 'Shipped'],
+  ['backlog', 'Backlog', 'Nothing in the backlog'],
+  ['ready', 'Ready', 'Nothing ready'],
+  ['running', 'Running', 'Nothing running'],
+  ['needs-you', 'Needs you', 'Nothing needs you'],
+  ['to-ship', 'To ship', 'Nothing to ship'],
+  ['shipped', 'Shipped', 'Nothing shipped yet'],
 ]
+// a card's status line takes its column's colour, as drawn
+const LINE_TONE = { running: 'accent', 'needs-you': 'warning', 'to-ship': 'ok', shipped: 'ok' }
+// the job strip's pill: the glance's state in a word
+const STATE_WORD = { idle: 'Idle', running: 'Running', quiet: 'Quiet', stopped: 'Stopped', finished: 'Finished', waiting: 'Waiting', failed: 'Failed' }
+// the header's call to action, when it can run: the first of these is the green one
+const PRIMARY = ['ship', 'start', 'build', 'resume']
 const STAGES = [['plan', 'Plan'], ['build', 'Build'], ['review', 'Review'], ['handoff', 'Handoff']]
 const DOTS = new Set(['todo', 'active', 'done', 'waiting', 'blocked', 'failed'])
 const TONES = new Set(['accent', 'ok', 'warning', 'error', 'dim'])
@@ -105,6 +111,7 @@ let form = null // { actionId, target, key }: what the form is open for
 let focusDraft = null // the draft card that has the keys
 let focusArea = 'card' // where the keys were last: a ticket's card or a draft
 const selected = new Set() // ready tickets picked for start and plan
+let screen = 'board' // the tab shown: the board, or the plan job's drafts
 const cards = new Map() // ticket id -> { node, json, column }
 const drawn = new Map() // region -> the JSON it was drawn from, to skip what did not change
 const replies = new Map() // reply key (a ticket id, or job:<id>) -> the answer being typed, kept across redraws of the band
@@ -440,20 +447,60 @@ function drawHeader() {
   const p = (board && board.project) || {}
   const sprint = p.sprint || {}
   if (!changed('header', p)) return
-  $('project').textContent = p.name || 'supersprint'
+  $('project').textContent = sprint.name || p.name || 'board'
   document.title = p.name ? `${p.name} · board` : 'supersprint board'
-  const bits = [sprint.name, sprint.start && sprint.end ? `${sprint.start} – ${sprint.end}` : '', sprint.goal]
+  const bits = [sprint.name && p.name ? p.name : '', sprint.start && sprint.end ? `${sprint.start} – ${sprint.end}` : '', sprint.goal]
   $('sprint').textContent = bits.filter(Boolean).join(' · ')
 }
 
+// The header offers what can run now, as drawn: the rest stay on their keys (and `?`), which say
+// why they can't. The call to action (ship, start, build or resume) comes last, in green.
 function drawActions() {
-  const boardActions = list(board && board.actions).filter(a => a.scope === 'board')
+  const boardActions = list(board && board.actions).filter(a => a.scope === 'board' && !whyNot(a, null))
   if (changed('actions', [boardActions, [...selected], busy])) {
-    $('actions').replaceChildren(...boardActions.map(a => actionButton(a, null)))
+    const primary = PRIMARY.map(id => boardActions.find(a => a.id === id)).find(Boolean) || null
+    const rest = boardActions.filter(a => a !== primary)
+    $('actions').replaceChildren(...[...rest, ...(primary ? [primary] : [])].map(a => {
+      const button = actionButton(a, null)
+      if (a === primary) button.classList.add('primary')
+      return button
+    }))
   }
 }
 
+// --- Board and Drafts ---------------------------------------------------------------------------
+
+function drawTabs() {
+  const open = list(board.drafts).filter(d => !d.ticket && (d.status === 'proposed' || d.status === 'edited')).length
+  const count = $('drafts-count')
+  count.textContent = String(open)
+  count.hidden = !open
+  for (const b of $('tabs').querySelectorAll('button')) {
+    if (b.dataset.screen === screen) b.setAttribute('aria-current', 'page')
+    else b.removeAttribute('aria-current')
+  }
+  $('drafts').hidden = screen !== 'drafts'
+  $('columns').hidden = screen !== 'board'
+}
+
+function showScreen(name) {
+  if (name !== 'board' && name !== 'drafts') return
+  screen = name
+  if (board) drawTabs()
+}
+
+$('tabs').addEventListener('click', e => {
+  const b = e.target.closest && e.target.closest('button[data-screen]')
+  if (b) showScreen(b.dataset.screen)
+})
+
 // --- the job strip ------------------------------------------------------------------------------
+
+function figure(name, value, cls = '') {
+  const f = el('div', `figure ${cls}`)
+  add(f, el('span', 'name', name), el('span', 'value', value))
+  return f
+}
 
 function drawStrip() {
   const g = board.glance || {}
@@ -465,55 +512,55 @@ function drawStrip() {
   const strip = $('strip')
   const state = String(g.state || 'idle').replace(/[^a-z-]/g, '')
   strip.className = `strip state-${state}`
+  const kind = job && job.kind && job.kind !== 'sprint' ? job.kind[0].toUpperCase() + job.kind.slice(1) : ''
+  const pill = el('div', 'pill')
+  add(pill, el('span', 'light'), el('span', 'word', [kind, STATE_WORD[state] || 'Idle'].filter(Boolean).join(' · ')))
   const main = el('div', 'main')
-  const side = el('div', 'side')
+  const titles = el('div', 'titles')
   if (g.state === 'idle' && !job) {
-    add(main, el('p', 'headline', 'Nothing running'))
-    const meta = el('div', 'meta')
-    add(meta, el('span', '', g.headline))
+    add(titles, el('span', 'headline', 'Nothing running'))
+    const bits = [String(g.headline || '').replace(/ · nothing running$/, '')] // the headline says it already
     if (last) {
       const when = last.finishedMs || last.startedMs
-      add(meta, el('span', '', `Last: ${last.title || last.id} · ${last.outcome}${when ? ` · ${day(when)}` : ''}`))
+      bits.push(`last: ${last.title || last.id} · ${last.outcome}${when ? ` · ${day(when)}` : ''}`)
     }
-    add(main, meta)
+    add(titles, el('span', 'meta', bits.filter(Boolean).join(' · ')))
   } else {
-    add(main, el('p', 'headline', g.headline || (job && job.title) || ''))
-    const meta = el('div', 'meta')
-    if (job) {
-      let line = job.kind ? job.kind[0].toUpperCase() + job.kind.slice(1) : 'Job'
-      if (typeof job.startedMs === 'number') {
-        const end = typeof job.finishedMs === 'number' ? job.finishedMs : board.nowMs
-        line += ` · ${typeof job.finishedMs === 'number' ? 'took' : 'for'} ${duration(end - job.startedMs)}`
-      }
-      add(meta, el('span', '', line))
+    add(titles, el('span', 'headline', (job && job.title) || g.headline || ''))
+    const bits = []
+    if (job && g.headline && g.headline !== job.title) bits.push(g.headline)
+    if (job && typeof job.startedMs === 'number') {
+      const end = typeof job.finishedMs === 'number' ? job.finishedMs : board.nowMs
+      bits.push(`${typeof job.finishedMs === 'number' ? `finished ${clock(job.finishedMs)} · took` : `started ${clock(job.startedMs)} ·`} ${duration(end - job.startedMs)}`)
     }
-    if (g.state === 'quiet') add(meta, el('span', 'hint', 'No progress for a while'))
-    if (g.state === 'stopped') add(meta, el('span', 'hint', 'The runner stopped'))
-    add(main, meta)
-    if (job && list(job.phases).length) {
-      const phases = el('div', 'phases')
-      for (const ph of job.phases) {
-        const span = el('span', `phase${ph.total && ph.done >= ph.total ? ' done' : ''}`)
-        add(span, el('span', 'quiet', `${ph.name} `), el('b', '', `${ph.done}/${ph.total}`))
-        phases.appendChild(span)
-      }
-      add(main, phases)
-    }
+    add(titles, el('span', 'meta', bits.join(' · ')))
+    if (g.state === 'quiet') add(titles, el('span', 'hint', 'No progress for a while'))
+    if (g.state === 'stopped') add(titles, el('span', 'hint', 'The runner stopped'))
   }
-  if (g.needsYou) add(side, el('span', 'needs', `${g.needsYou} need${g.needsYou === 1 ? 's' : ''} you`))
-  if (typeof g.etaMs === 'number' && g.etaMs > 0) add(side, el('span', 'eta', `about ${duration(g.etaMs)} left`))
-  if (g.progress && g.progress.total) add(side, el('span', 'quiet', `${g.progress.done} of ${g.progress.total} steps`))
-  const kids = [main, side]
+  add(main, titles)
   if (g.progress && g.progress.total) {
     const bar = el('div', 'progress')
     const fill = el('div', 'fill')
     fill.style.width = `${Math.max(0, Math.min(100, (100 * g.progress.done) / g.progress.total))}%`
     bar.setAttribute('role', 'progressbar')
+    bar.setAttribute('aria-label', `${g.progress.done} of ${g.progress.total} steps`)
     bar.setAttribute('aria-valuemin', '0')
     bar.setAttribute('aria-valuemax', String(g.progress.total))
     bar.setAttribute('aria-valuenow', String(g.progress.done))
     bar.appendChild(fill)
-    kids.push(bar)
+    add(main, bar)
+  }
+  const kids = [pill, main]
+  if (job && list(job.phases).length) {
+    const figures = el('div', 'figures')
+    for (const ph of job.phases) add(figures, figure(ph.name, `${ph.done}/${ph.total}`, ph.total && ph.done >= ph.total ? 'done' : ''))
+    kids.push(figures)
+  }
+  if (typeof g.etaMs === 'number' && g.etaMs > 0) kids.push(figure('Time left', `about ${duration(g.etaMs)}`, 'eta'))
+  if (g.needsYou) {
+    const needs = el('div', 'needs-pill')
+    add(needs, el('span', 'light'), el('span', 'word', `${g.needsYou} need${g.needsYou === 1 ? 's' : ''} you`))
+    kids.push(needs)
   }
   strip.replaceChildren(...kids)
 }
@@ -648,7 +695,7 @@ function drawDrafts() {
   const drafts = list(board.drafts)
   const jobId = draftsJob()
   const job = list(board.jobs).find(j => j.id === jobId) || null
-  $('drafts').hidden = !drafts.length
+  $('drafts-none').hidden = drafts.length > 0
   if (changed('drafts-head', [job && job.title, job && job.actions, actionById('add-drafts'), busy])) {
     $('drafts-job').textContent = job ? job.title : ''
     const add_ = actionById('add-drafts')
@@ -686,16 +733,25 @@ function drawDrafts() {
 
 function columnsOnce() {
   if ($('columns').children.length) return
-  for (const [key, name] of COLUMNS) {
+  for (const [key, name, none] of COLUMNS) {
     const col = el('section', 'column')
     col.dataset.col = key
     const h = el('h2')
-    add(h, el('span', '', name), el('span', 'count', '0'))
+    add(h, el('span', 'light'), el('span', 'name', name), el('span', 'count', '0'))
     const cards = el('ul', 'cards')
     cards.setAttribute('aria-label', name)
-    add(col, h, cards, el('p', 'empty', 'Nothing here'))
+    add(col, h, cards, el('p', 'empty', none))
     $('columns').appendChild(col)
   }
+}
+
+// A card's pipeline: four bars, one per stage.
+function bars(pipeline) {
+  const box = el('span', 'bars')
+  for (const [key] of STAGES) box.appendChild(el('span', `bar ${DOTS.has(pipeline[key]) ? pipeline[key] : 'todo'}`))
+  box.setAttribute('role', 'img')
+  box.setAttribute('aria-label', STAGES.map(([k, n]) => `${n} ${pipeline[k] || 'todo'}`).join(', '))
+  return box
 }
 
 function dots(pipeline, labelled) {
@@ -716,23 +772,23 @@ function dots(pipeline, labelled) {
 
 function cardContent(node, t, shipped) {
   const l1 = el('div', 'line1')
-  add(l1, el('span', 'id', refOf(t.id)))
-  if (t.risk === 'high') add(l1, el('span', 'flag risk', 'High risk'))
-  if (t.attention) add(l1, el('span', 'flag needs', 'Needs you'))
-  if (selected.has(t.id)) add(l1, el('span', 'flag picked', 'Selected'))
-  if (t.run && t.run.pipeline) add(l1, dots(t.run.pipeline, false))
+  const flags = el('span', 'flags')
+  if (t.risk === 'high') add(flags, el('span', 'flag risk', 'High risk'))
+  if (t.attention) add(flags, el('span', 'flag needs', 'Needs you'))
+  if (selected.has(t.id)) add(flags, el('span', 'flag picked', 'Selected'))
+  add(l1, el('span', 'id', refOf(t.id)), flags)
   const kids = [l1, el('div', 'title', t.title)]
-  if (list(t.labels).length) {
-    const labels = el('div', 'labels')
-    for (const label of t.labels) labels.appendChild(el('span', 'label', label))
-    kids.push(labels)
+  if (t.run && t.run.pipeline && t.column !== 'shipped') kids.push(bars(t.run.pipeline))
+  let line = t.statusLine || ''
+  if (t.pr && typeof t.pr.number === 'number' && !line.includes(`#${t.pr.number}`)) {
+    line = [line, `PR #${t.pr.number} · ${t.pr.state || ''}`].filter(Boolean).join(' · ')
   }
-  if (t.statusLine) kids.push(el('div', 'status', t.statusLine))
-  if (t.pr && typeof t.pr.number === 'number' && !String(t.statusLine || '').includes(`#${t.pr.number}`)) {
-    kids.push(el('div', 'status', `PR #${t.pr.number} · ${t.pr.state || ''}`))
-  }
+  if (line) kids.push(el('div', `status ${toneClass(LINE_TONE[t.column] || '')}`, line))
+  const row = el('div', 'labels')
+  for (const label of list(t.labels)) row.appendChild(el('span', 'label', label))
   const waits = list(t.blockedBy).filter(b => !shipped.has(b))
-  if (waits.length) kids.push(el('div', 'after', `after ${waits.map(refOf).join(', ')}`))
+  if (waits.length) row.appendChild(el('span', 'after', `After ${waits.map(refOf).join(', ')}`))
+  if (row.children.length) kids.push(row)
   const moves = list(t.actions).filter(id => MOVE_WORDS[id]).map(actionById).filter(Boolean)
   if (moves.length) {
     kids.push(add(el('div', 'moves'), ...moves.map(a => {
@@ -1130,6 +1186,7 @@ function drawAll() {
   if (!board) return
   drawHeader()
   drawActions()
+  drawTabs()
   drawStrip()
   drawErrors()
   drawAttention()
