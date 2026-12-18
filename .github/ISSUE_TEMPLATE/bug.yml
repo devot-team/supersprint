@@ -12,7 +12,7 @@ body:
     attributes:
       label: supersprint version
       description: The `version` in `.claude-plugin/plugin.json`, or the release you installed.
-      placeholder: 0.12.1
+      placeholder: 0.13.0
     validations:
       required: true
   - type: input

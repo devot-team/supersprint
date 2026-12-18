@@ -1,7 +1,7 @@
 {
   "name": "supersprint",
   "displayName": "supersprint",
-  "version": "0.12.1",
+  "version": "0.13.0",
   "description": "Run your sprint's tickets in parallel: each ticket is planned, built, checked by independent reviewers and fixed until they agree, and you approve only the pull requests. Trello, Jira, GitHub Projects or a local file. Experimental outside Claude Code.",
   "author": {
     "name": "Devōt solutions d.o.o."
