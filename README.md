@@ -374,6 +374,7 @@ To decrease the cost, decrease `review.lenses`, set `review.verify` to `false`, 
 | `maxFixRounds` | `2` | The maximum number of fix rounds for each ticket. |
 | `commitAtHandoff` | `true` | Commit each ready ticket locally at handoff, so waiting tickets stack on it in the same run. |
 | `review` | 3 lenses, verify, 3 votes | `lenses`, `verify`, `votes`, `file` (`REVIEW.md`), `scopeIgnore` (lockfiles: never outside the plan). |
+| `dashboard` | `{"autostart": true, "open": true}` | A run started in the background starts the web dashboard when none is running, and opens it in the browser. `autostart: false` turns that off; `SUPERSPRINT_DASHBOARD=off` does too, for CI. |
 | `pr` | the repository template | The pull request template, the ticket line, draft mode, `stack` (`chains` or `sprint`) and `ghStack`. |
 
 ## Runs
@@ -381,7 +382,9 @@ To decrease the cost, decrease `review.lenses`, set `review.verify` to `false`, 
 One engine runs every sprint, from every tool: `supersprint.py run` (`scripts/runner.py`). It runs
 each stage headless with the tool that the configuration names (`claude`, `codex` or
 `cursor-agent`). The `sprint` skill starts it with `--detach`, so it runs in the background while
-you keep working. Follow it in the panel (Claude Code) or with `sprint status`.
+you keep working. It also starts the web dashboard (`supersprint.py serve`) when none is running and
+opens the board in your browser; its output names the address. Follow the run there, in the panel
+(Claude Code), or with `sprint status`. `serve` prints the address again, and `serve --stop` ends it.
 
 Each run has a folder in `runs/<run id>/` in the state folder. It contains `run.json` (the stage
 of each ticket and the summary), `log.txt`, the prompt and result of each agent call, and the

@@ -39,7 +39,8 @@ Commands:
                                     the loop over the ids (default: every ready ticket); --plan stops
                                     after planning (--resume RUN --build carries on with those plans);
                                     --only runs those tickets of the run again and leaves the rest;
-                                    --detach runs it in the background
+                                    --detach runs it in the background and starts the dashboard
+                                    (`serve`) when none is running (config `dashboard.autostart`)
     answer RUN TICKET [--] TEXT     answer the planner's question a ticket waits on; the ticket is
                                     planned again with it (a live run picks it up, a stopped one resumes,
                                     a finished one runs that ticket again)
@@ -1514,10 +1515,56 @@ def detach(p: Project, argv: list[str], folder: Path) -> int:
 
 def detach_run(p: Project, run, extra: list[str] | None = None) -> dict:
     """Run `run --resume RUN` (with `extra`) in the background (`detach`), and record the child as the
-    run's runner: {run, pid, log, tickets}."""
+    run's runner: {run, pid, log, tickets, dashboard}. The dashboard comes up with it
+    (`autostart_dashboard`)."""
     pid = detach(p, ["run", "--resume", run.id, *(extra or [])], run.dir)
     run.update(pid=pid)
-    return {"run": run.id, "pid": pid, "log": str(run.dir / "log.txt"), "tickets": [t["ref"] for t in run.tickets]}
+    out = {"run": run.id, "pid": pid, "log": str(run.dir / "log.txt"), "tickets": [t["ref"] for t in run.tickets]}
+    board = autostart_dashboard(p)
+    if board:
+        out["dashboard"] = board
+    return out
+
+
+def start_dashboard(p: Project, port: int | None = None, open_page: bool = True) -> dict:
+    """This project's dashboard: the one already running, or a new one in the background.
+    {url, pid, started}; it opens the page only when `open_page`. SystemExit when it cannot start."""
+    import dashboard
+    rec = dashboard.live_record(p.dir)
+    if rec:
+        url = dashboard.address(rec)
+        if open_page:
+            dashboard.open_browser(url)
+        return {"url": url, "pid": rec["pid"], "started": False}
+    cmd = [sys.executable, str(Path(__file__).resolve()), "--config", str(p.dir / "config.json"), "serve", "--no-open", "--detached"]
+    if port is not None:
+        cmd += ["--port", str(port)]
+    with dashboard.open_log(p.dir) as out:
+        proc = subprocess.Popen(cmd, cwd=p.root, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                start_new_session=True)
+    rec = dashboard.wait_for_record(p.dir, proc.pid)
+    if rec is None:
+        raise SystemExit(f"The dashboard did not start; see {p.dir / dashboard.LOG}")
+    url = dashboard.address(rec)
+    if open_page:
+        dashboard.open_browser(url)
+    return {"url": url, "pid": proc.pid, "started": True}
+
+
+def autostart_dashboard(p: Project) -> dict | None:
+    """The dashboard a background run brings up: the live one, or a new one whose page opens in the
+    browser (`dashboard.open: false` keeps it closed). None when `dashboard.autostart` is false or
+    SUPERSPRINT_DASHBOARD=off (CI, tests). A dashboard that fails to start never stops the run:
+    {error} says why."""
+    cfg = p.config.get("dashboard") or {}
+    if cfg.get("autostart") is False or os.environ.get("SUPERSPRINT_DASHBOARD", "").lower() == "off":
+        return None
+    try:
+        import dashboard
+        live = dashboard.live_record(p.dir)
+        return start_dashboard(p, open_page=not live and cfg.get("open") is not False)
+    except (SystemExit, OSError) as e:
+        return {"error": str(e) or "The dashboard did not start."}
 
 
 def cmd_run(a) -> None:
@@ -2796,28 +2843,10 @@ def cmd_serve(a) -> None:
     if a.stop:
         print(dashboard.stop(p.dir))
         return
-    rec = dashboard.live_record(p.dir)
-    if rec:
-        url = dashboard.address(rec)
-        print(f"supersprint dashboard (already running, pid {rec['pid']}): {url}")
-        if not a.no_open:
-            dashboard.open_browser(url)
-        return
-    if a.detach:
-        cmd = [sys.executable, str(Path(__file__).resolve()), "--config", str(p.dir / "config.json"), "serve", "--no-open", "--detached"]
-        if a.port is not None:
-            cmd += ["--port", str(a.port)]
-        log = p.dir / dashboard.LOG
-        with dashboard.open_log(p.dir) as out:
-            proc = subprocess.Popen(cmd, cwd=p.root, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                    start_new_session=True)
-        rec = dashboard.wait_for_record(p.dir, proc.pid)
-        if rec is None:
-            raise SystemExit(f"The dashboard did not start; see {log}")
-        url = dashboard.address(rec)
-        print(f"supersprint dashboard (pid {proc.pid}, stop it with `supersprint.py serve --stop`): {url}")
-        if not a.no_open:
-            dashboard.open_browser(url)
+    if a.detach or dashboard.live_record(p.dir):
+        got = start_dashboard(p, a.port, open_page=not a.no_open)
+        print(f"supersprint dashboard (pid {got['pid']}, stop it with `supersprint.py serve --stop`): {got['url']}"
+              if got["started"] else f"supersprint dashboard (already running, pid {got['pid']}): {got['url']}")
         return
     dashboard.serve(p.dir, p.root, a.port, open_page=not a.no_open, show_token=not a.detached)
 

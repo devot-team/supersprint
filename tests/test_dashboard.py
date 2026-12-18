@@ -556,6 +556,52 @@ class RecordTest(Base):
         self.assertEqual(log.stat().st_mode & 0o777, 0o600)
         self.assertIn(self.server.url, out.getvalue())  # the parent prints it, from the private record
 
+    def test_a_background_run_reuses_the_live_dashboard(self):
+        """A run started in the background names the dashboard already running, and opens no page."""
+        p = al.require_project(self.config())
+        with mock.patch.dict(os.environ, {"SUPERSPRINT_DASHBOARD": ""}), \
+                mock.patch.object(al.subprocess, "Popen", side_effect=AssertionError("started a server")):
+            got = al.autostart_dashboard(p)
+        self.assertEqual(got, {"url": self.server.url, "pid": os.getpid(), "started": False})
+        self.assertEqual(self.opened, [])
+
+    def test_a_background_run_starts_the_dashboard_and_opens_it(self):
+        p = al.require_project(self.config())
+        seen = []
+        real_popen = al.subprocess.Popen
+
+        def fake_popen(cmd, **kw):
+            if "serve" not in cmd:
+                return real_popen(cmd, **kw)
+            seen.append(cmd)
+            return mock.Mock(pid=os.getpid())
+        with mock.patch.dict(os.environ, {"SUPERSPRINT_DASHBOARD": ""}), \
+                mock.patch.object(dashboard, "live_record", return_value=None), \
+                mock.patch.object(al.subprocess, "Popen", fake_popen), \
+                mock.patch.object(dashboard, "wait_for_record", return_value=self.rec):
+            got = al.autostart_dashboard(p)
+            p.config["dashboard"] = {"open": False}
+            al.autostart_dashboard(p)
+        self.assertEqual(got, {"url": self.server.url, "pid": os.getpid(), "started": True})
+        self.assertEqual(len(seen), 2)
+        self.assertIn("--detached", seen[0])
+        self.assertEqual(self.opened, [self.server.url])  # `dashboard.open: false` keeps the second closed
+
+    def test_autostart_can_be_turned_off(self):
+        p = al.require_project(self.config())
+        with mock.patch.object(al, "start_dashboard", side_effect=AssertionError("started a server")):
+            with mock.patch.dict(os.environ, {"SUPERSPRINT_DASHBOARD": "off"}):
+                self.assertIsNone(al.autostart_dashboard(p))
+            with mock.patch.dict(os.environ, {"SUPERSPRINT_DASHBOARD": ""}):
+                p.config["dashboard"] = {"autostart": False}
+                self.assertIsNone(al.autostart_dashboard(p))
+
+    def test_a_dashboard_that_fails_to_start_never_stops_the_run(self):
+        p = al.require_project(self.config())
+        with mock.patch.dict(os.environ, {"SUPERSPRINT_DASHBOARD": ""}), \
+                mock.patch.object(al, "start_dashboard", side_effect=SystemExit("The dashboard did not start; see x")):
+            self.assertEqual(al.autostart_dashboard(p), {"error": "The dashboard did not start; see x"})
+
     def test_a_detached_server_prints_no_token(self):
         other = dashboard.make_server(self.state, 0)
         out = io.StringIO()
