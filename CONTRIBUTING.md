@@ -84,13 +84,15 @@ needs-you items, never from the request. `plan-job` is a board action on `screen
 (shape `board-1`), which `supersprint.py board` prints. Its `board()` is a pure function of the
 tracker's cards (`tickets --board`), the ship notes, the stack plan and the runs' snapshots, plus the
 latest checks, the detail and the planner's open question of the newest run's tickets that need
-you; `gather()` is the only part that reads run folders, through the run model and
-`runner.open_question`. It works out the columns, each card's pipeline dots
-and status line, the job strip, what needs a person, and the actions, which come from `screens.ACTIONS`
-(each action's `sentence` and `why_not` give the question it asks and why it can't run). The card
-wording lives there, so every view of the board says the same. Its golden files are
-`tests/golden/board/`, built from the cases in `tests/fixtures/boards/` (each names a run case and the
-CLI output beside it), and written again with `UPDATE_GOLDEN=1 python3 -m unittest tests.test_board`.
+you. `gather()` is the only part that reads run folders, through the run model and
+`runner.open_question`, and it returns the questions as its fourth value. The model works out the
+columns, each card's pipeline dots and status line, the job strip, what needs a person, and the
+actions, which come from `screens.ACTIONS` (each action's `sentence` and `why_not` give the question
+it asks and why it can't run). The card wording lives here, so every view of the board says the
+same. The board page reads nothing but `board-1` and the drawer's detail. Its golden files are
+`tests/golden/board/`, built from the cases in `tests/fixtures/boards/` (each names a run case and
+the CLI output beside it), and written again with `UPDATE_GOLDEN=1 python3 -m unittest
+tests.test_board`.
 
 `scripts/boardview.py` serves the board in the dashboard: a tab opened with `?view=board` gets a
 `BoardSession`, which builds `board-1` on every refresh from the runs (read in process, through the
@@ -103,52 +105,98 @@ it for those tickets (`boardmodel.action_context`), with ticket ids taken from t
 command runs through `screens.run_action`, as the screens' keys do. The page's confirmation is the
 only ask. `input` is refused except for an action with `inputs` in the table, and then only the
 names it lists (`boardview.typed_values` checks each and its cap): `answer` takes `{"answer":
-"<text>"}` (at most 2000 characters, not empty), passed to the command as `Context.given`; `new-ticket`
-takes `{"title", "description", "labels"}`, passed as `Context.typed`. An action with inputs runs only
-from the board: the screens and the TUI never offer it on a key. The board page's own actions,
-`new-ticket` and the moves between Backlog and Ready (`move-to-ready`, `move-to-backlog`), are on the
-screen set `screens.PAGE`, which no screen is: they read `project.tracker` from `board --inputs`
-({kind, create, backlog}), and a move's target is the board's ticket, not a run's. Their keys on the
-page are `n`, `]` and `[`. `supersprint.py create` is the tracker's `create`; only the file tracker
-has it today, and the others give the reason the board shows on New ticket.
+"<text>"}` (at most 2000 characters, not empty), passed to the command as `Context.given`;
+`new-ticket` takes `{"title", "description", "labels"}`, passed as `Context.typed`.
+`Session.offered()` hides an action with inputs, so the screens and the TUI never offer it on a key.
+The board page's own actions, `new-ticket` and the moves between Backlog and Ready
+(`move-to-ready`, `move-to-backlog`), are on the screen set `screens.PAGE`, which no screen is:
+they read `project.tracker` from `board --inputs` ({kind, create, backlog}), and a move's target is
+the board's ticket, not a run's. `supersprint.py create` is the tracker's `create`; only the file
+tracker has it today, and the others give the reason the board shows on New ticket. Its tests are
+`tests/test_boardview.py` (the session over the board cases, with a fake clock and command runner)
+and `tests/test_dashboard.py` (in process, with the route's safety rules).
 
-A planner's question lives in the run folder. The planner answers `feasible: false` with a
-`question` and `options`; the runner records the label of the plan that asked as the ticket's
-`asked` in run.json. `supersprint.py answer` adds the reply to `<run>/<id>.answers.json` (a list of
-{question, options, answer, at, plan}, written atomically; the CLI never writes run.json while a
-runner is alive). A ticket with k answers plans under the label `<label>a<k>` (`plana1`,
-`plan2a1`) with every question and answer in its prompt, so the label depends only on the saved
-answers and a resume replays it. A live runner looks for answers once a second and plans an
-answered ticket again in the same process; a stopped run is resumed; a finished run runs only that
-ticket again with `run --resume <run> --only <id>`, which merges its summary into the saved one and
-leaves the other tickets' handoff notes alone. The `only` set is saved in run.json until the run
-finishes, so resuming a stopped `--only` run never replays the whole run. `runner.open_question` is the one
-reader: the board shows a question only when that plan asked exactly the ticket's reason. Its tests are `tests/test_boardview.py` (the session over the board cases, with a fake
-clock and command runner) and `tests/test_dashboard.py` (in process, with the route's safety rules).
+A planner's question lives in the run folder. The planner answers with a `feasible: false` plan that
+has a `question` and `options`, and the runner records the label of the plan that asked as the
+ticket's `asked` in run.json. `supersprint.py answer RUN ID -- TEXT` adds the reply to
+`<run>/<id>.answers.json` (a list of {question, options, answer, at, plan}, written atomically; the
+CLI never writes run.json while a runner is alive). Plan labels follow `plan[n][a<k>]`: a ticket
+with k answers plans under `plana1`, `plan2a1` and so on, with every question and answer in its
+prompt, so the label depends only on the saved answers and a resume replays it.
+`runmodel.PLAN_LABEL` and the runner's regex must change together. A live runner picks the answer
+up within a second and plans the ticket again; a stopped run is resumed; a finished run runs only
+that ticket again with `run --resume RUN --only ID`, which merges its summary into the saved one and
+leaves the other tickets' handoff notes alone. The `only` set is kept in run.json until the run
+finishes, so resuming a stopped `--only` run never replays the whole run. `runner.open_question` is
+the one reader: the board shows a question only when the plan that asked it asked exactly the
+ticket's reason.
 
-The page at `/` is the board page, `scripts/web/board.html`, `board.css` and `board.js`: hand-written
-for `board-1` (HTML, CSS and plain JavaScript, no build step), it draws only the fields the board
-has, keeps its cards by ticket id and updates them in place, and runs an action through `/act` after
-its own confirmation. A new field or action is drawn by changing the page. It has a smoke test in
-`tests/test_dashboard.py`; check the page itself by hand in a browser. The rule that the page draws
-any screen generically holds for the screen page at `/screens` and for the TUI only.
+The board page is `scripts/web/board.html`, `board.css` and `board.js`, hand-written for `board-1`
+(HTML, CSS and plain JavaScript, no build step). `/` serves it. The old page is at `/screens`,
+linked from the board as "Classic view"; `/dashboard.css` and `/dashboard.js` keep their paths,
+because `is_ours()` HEADs `/dashboard.css` to find a live server. Its look follows the design canvas
+(warm dark ground, serif type, the colours as tokens at the top of `board.css`); fonts come from
+the system only. The page draws the header, the Board and Drafts tabs, the job strip, the needs-you
+band (a planner's question shows its options as buttons beside a text field), the columns, a plan
+job's drafts on the Drafts tab, the drawer of the card at `#/ticket/<id>`, the confirmation sheet,
+the New ticket form, notices, and the help overlay on `?`.
 
-`scripts/screens.py` is the screen model: the panel's screens as plain data (rows of cells with
-tones, bars, drop priorities and blocks of long text), behind a `Session` that takes keys, clicks
-and locations and refreshes; what is open (a ticket, then one of its agents) is a location the page
-keeps in its address, so reload and the browser's back and forward work. Keys 1-4 show the Board,
-Runs, the Run screen and Ship, as in the panel; the Board and Ship come from `supersprint.py factory`
-(built by `runmodel.factory`, read through a `FactoryFeed` every 10 s in the background, so a slow
-tracker never holds up the Run screen). Its actions (stop, resume, build, retry a handoff, mark
-ready, and start or plan a sprint from the Board) come from one table, `ACTIONS`, which also builds
-the keys on offer and the help; they run `supersprint.py` through the session's command runner. It
-never reads files or runs processes itself; its tests (`tests/test_screens.py`) drive a session over
-fixture run folders with a fake clock. `scripts/dashboard.py` is `supersprint.py serve`: a
-standard-library HTTP server on 127.0.0.1 with a per-start token, which serves the hand-written pages
-in `scripts/web/` (HTML, CSS and plain JavaScript, no build step, nothing loaded from the internet).
-The screen page (`/screens`) draws any screen generically, so new screens are built in `screens.py`,
-not in the page.
-Keep the wording in `screens.py` in step with `panel/hooks/views.tsx`.
+- **Keys** come from `KEYS` in `board.js`, by action id: x stop-run, s stop-ticket, r resume,
+  t retry-handoff, m mark-ready, g start, p plan, b build, a answer (or answer-job), u ship,
+  n new-ticket, ] move-to-ready, [ move-to-backlog, d plan-job, + accept-draft, - drop-draft,
+  e edit-draft, A add-drafts. Moving between cards comes from `NAV`. The help overlay lists only the
+  keys of the actions the board offers.
+- **Buttons** come only from the board. The header shows the board-scope actions that can run now;
+  the first of ship, start, build and resume is the green call to action and comes last. An action
+  that can't run has no header button, and its key shows the reason as a toast instead of running.
+  A ticket action gets a button only when its id is in the ticket's or the needs-you item's
+  `actions`; a draft's only when it is in the draft's.
+- **What `/act` is sent:** `[id]` for a ticket action; the draft's id or the plan job's id for a
+  job action; for an action that takes `ticket-ids`, the selected Ready tickets, or `[]` for all of
+  them.
+- **Live updates:** `changed(key, value)` redraws a region only when its JSON changed, and elapsed
+  times are redrawn at most once a minute. Cards and drafts are kept by id and moved between
+  columns with an arrive animation, never rebuilt wholesale.
+- **The drawer** never shows worktree paths or prompt files. The agents, the diff and the run's
+  usage and log sit behind `<details>`.
+
+The page's safety rules, and what enforces them:
+
+- Text is set only with `textContent`: there is no `innerHTML`, no inline `style=` and no
+  `onclick`. The smoke test in `tests/test_dashboard.py` checks this.
+- There is no `url(` or `@import`, and nothing is loaded from the internet.
+  `tests/test_packaging.py` checks this.
+- Only `https?://` addresses become links, and the server's Content Security Policy is
+  `default-src 'self'`, so nothing inline runs.
+
+To add a field or an action to the board:
+
+1. Change `boardmodel.board()` or `screens.ACTIONS`.
+2. Write the board goldens again (`UPDATE_GOLDEN=1 python3 -m unittest tests.test_board`).
+3. Draw it in `board.js`: the page draws only the fields it knows.
+4. For a new action, add its key to `KEYS`.
+5. Check it by hand in a browser: there is no browser test.
+
+`scripts/screens.py` is the screen model, which the screen page at `/screens` and the TUI share:
+the panel's screens as plain data (rows of cells with tones, bars, drop priorities and blocks
+of long text), behind a `Session` that takes keys, clicks and locations and refreshes; what is open
+(a ticket, then one of its agents) is a location the page keeps in its address, so reload and the
+browser's back and forward work. Keys 1-4 show the Board, Runs, the Run screen and Ship, as in the
+panel; the Board and Ship come from `supersprint.py factory` (built by `runmodel.factory`, read
+through a `FactoryFeed` every 10 s in the background, so a slow tracker never holds up the Run
+screen). Its actions (stop, resume, build, retry a handoff, mark ready, and start or plan a sprint
+from the Board) come from one table, `ACTIONS`, which also builds the keys on offer and the help;
+they run `supersprint.py` through the session's command runner. It never reads files or runs
+processes itself; its tests (`tests/test_screens.py`) drive a session over fixture run folders with
+a fake clock. `scripts/dashboard.py` is `supersprint.py serve`: a standard-library HTTP server on
+127.0.0.1 with a per-start token, which serves the hand-written pages in `scripts/web/` (HTML, CSS
+and plain JavaScript, no build step, nothing loaded from the internet). A run started with
+`--detach` starts it when none is running (`autostart_dashboard`, config `dashboard.autostart`).
+
+Two renderers draw any screen generically: the screen page at `/screens` (`web/index.html` and
+`web/dashboard.js`) and the TUI. A new screen is built in `screens.py`, not in either of them. The
+panel has its own views (`panel/hooks/views.tsx`); keep the wording in `screens.py` in step with
+them. The board page is not generic: a new board field is drawn by changing the page.
 
 `scripts/tui.py` is `supersprint.py tui`, the second generic renderer: it draws the same screens in a
 terminal with Textual and knows nothing but the screen's shape, so it, too, needs no change for a new
