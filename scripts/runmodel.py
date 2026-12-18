@@ -1327,6 +1327,108 @@ def runs(runs_dir: Path) -> list[str]:
     return [name for _, name in sorted(found)]
 
 
+JOB_PHASES_LIVE = ("plan", "build", "publish")  # a job's process works in these; it waits for the person in `waiting`
+DRAFT_STATUSES = ("proposed", "accepted", "edited", "dropped")
+
+
+def _read_list_or_dict(path: Path, kind: type):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
+        return kind()
+    return data if isinstance(data, kind) else kind()
+
+
+def _texts(v) -> list[str]:
+    return [str(x) for x in v if isinstance(x, str)] if isinstance(v, list) else []
+
+
+def _plan_fields(job_dir: Path, state: dict) -> dict:
+    """What a plan job adds to its entry in `jobs()`: its `brief`, its planner's open `question`
+    ({text, options, plan, answer: {text, atMs} or None}, or None), its `drafts` (drafts.json with the
+    person's decisions from decisions.json applied: `status` proposed, accepted, edited or dropped, the
+    edited fields in place, and `ticket` {id, ref} once it was added), and its `usage` {tokens, costUsd}."""
+    q = state.get("question")
+    question = None
+    if isinstance(q, dict) and isinstance(q.get("text"), str) and q["text"]:
+        answer = next((a for a in reversed(runner.read_answers(job_dir, "plan")) if a.get("plan") == q.get("plan")), None)
+        question = {"text": q["text"], "options": _texts(q.get("options")), "plan": str(q.get("plan") or ""),
+                    "answer": {"text": answer["answer"], "atMs": parse_ms(answer.get("at"))} if answer else None}
+    decisions = _read_list_or_dict(job_dir / "decisions.json", dict)
+    drafts = []
+    for d in _read_list_or_dict(job_dir / "drafts.json", list):
+        if not isinstance(d, dict) or not isinstance(d.get("id"), str):
+            continue
+        x = decisions.get(d["id"]) if isinstance(decisions.get(d["id"]), dict) else {}
+        ticket = x.get("ticket") if isinstance(x.get("ticket"), dict) and x["ticket"].get("id") else None
+        drafts.append({
+            "id": d["id"],
+            "title": str(x["title"] if isinstance(x.get("title"), str) else d.get("title") or ""),
+            "why": str(d.get("why") or ""),
+            "description": str(x["description"] if isinstance(x.get("description"), str) else d.get("description") or ""),
+            "labels": _texts(x["labels"] if isinstance(x.get("labels"), list) else d.get("labels")),
+            "blockedBy": _texts(d.get("blockedBy")),
+            "replaces": d["replaces"] if isinstance(d.get("replaces"), str) else None,
+            "status": x.get("status") if x.get("status") in DRAFT_STATUSES else "proposed",
+            "ticket": {"id": str(ticket["id"]), "ref": str(ticket.get("ref") or ticket["id"])} if ticket else None,
+        })
+    u = state.get("usage") if isinstance(state.get("usage"), dict) else {}
+    return {"brief": str(state.get("brief") or ""), "question": question, "drafts": drafts,
+            "summary": str(state.get("summary") or ""),
+            "usage": {"tokens": u["tokens"] if is_num(u.get("tokens")) else None,
+                      "costUsd": u["costUsd"] if is_num(u.get("costUsd")) else None}}
+
+
+def jobs(runs_dir: Path, alive: Callable[[object], bool] | None = None) -> list[dict]:
+    """The jobs under `<state>/runs` that are not sprint runs: every folder with a `job.json`
+    (`runner.Job`), oldest first by when each started. A separate list from `runs()`, which they
+    never join. Each is read as {id, kind, state, phase, createdMs, finishedMs, ids, squash, stacks,
+    built, warnings, published, failed, outcome, error, log}, and for a plan job its brief, question,
+    drafts and usage too (`_plan_fields`), where `state` is running (its process is alive in a working
+    phase), stopped (the process is gone mid-phase), waiting, finished or failed. A folder without a
+    kind is a ship's. A job.json that can't be read is left out."""
+    alive = alive or runner.pid_alive
+    found = []
+    try:
+        with os.scandir(runs_dir) as it:
+            entries = [e for e in it if e.is_dir()]
+    except OSError:
+        return []
+    for e in entries:
+        path = Path(e.path) / runner.JOB_FILE
+        try:
+            st = path.stat()
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError, RecursionError):
+            continue
+        if not isinstance(state, dict):
+            continue
+        phase = str(state.get("phase") or "")
+        if phase in JOB_PHASES_LIVE:
+            live = "running" if alive(state.get("pid")) else "stopped"
+        else:
+            live = {"waiting": "waiting", "failed": "failed"}.get(phase, "finished")
+        try:
+            log = (Path(e.path) / "log.txt").read_text(encoding="utf-8", errors="replace").splitlines()[-4:]
+        except OSError:
+            log = []
+        listed = lambda key: [x for x in state.get(key) or [] if isinstance(x, (dict, str))]  # noqa: E731
+        found.append({
+            "id": e.name, "kind": str(state.get("kind") or "ship"), "state": live, "phase": phase,
+            "createdMs": parse_ms(state.get("created")) or mtime_ms(st), "finishedMs": parse_ms(state.get("finished")),
+            "ids": [str(x) for x in state.get("ids") or []], "squash": state.get("squash") is True,
+            "stacks": [s for s in listed("stacks") if isinstance(s, dict)], "built": state.get("built") or None,
+            "warnings": [w for w in listed("warnings") if isinstance(w, str)],
+            "published": {str(k): str(v) for k, v in (state.get("published") or {}).items()}
+            if isinstance(state.get("published"), dict) else {},
+            "failed": [f for f in listed("failed") if isinstance(f, dict)],
+            "outcome": state.get("outcome") or None, "error": state.get("error") or None, "log": log,
+            "steps": [s for s in listed("steps") if isinstance(s, dict)],
+            **(_plan_fields(Path(e.path), state) if state.get("kind") == "plan" else {}),
+        })
+    return sorted(found, key=lambda j: (j["createdMs"], j["id"]))
+
+
 def snapshots(runs_dir: Path, now_ms: int, alive: Callable[[object], bool] | None = None,
               builder: Builder | None = None) -> list[dict]:
     """Every run's snapshot under `<state>/runs`, the newest last (`runs`), each with `runId` the

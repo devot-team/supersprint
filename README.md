@@ -175,6 +175,14 @@ it: the brief names the command.
 The skills use `scripts/supersprint.py`. You can also use it directly. For the commands, run
 `python3 scripts/supersprint.py --help`.
 
+Two of its commands plan the next tickets without a skill. The board's **Plan tickets** runs them too:
+
+| Command | Use it to |
+|---|---|
+| `plan [--detach] -- "<brief>"` | Start a plan job: one planner reads the project brief and the board, and drafts small tickets for the brief. When it needs a decision it asks one question; answer it with `answer <job> -- "<text>"`. |
+| `draft <job> <draft> accept\|edit\|drop` | Decide on a draft of a finished plan job. `edit` takes `--title=`, `--desc=` and `--label=`; an edited draft is accepted. |
+| `draft <job> --add` | Add the accepted drafts to the tracker's backlog, each after the drafts it waits for. A draft that rewrites a backlog ticket changes that ticket instead. The file tracker only, for now. |
+
 ## Which tickets run
 
 A ticket in the Ready column is **ready** when these conditions are true:
@@ -354,6 +362,7 @@ To decrease the cost, decrease `review.lenses`, set `review.verify` to `false`, 
 | `repo` | from `origin` | The GitHub repository, `owner/name`. |
 | `base` | `origin/main` | The branch that new work starts from. |
 | `tracker` | Trello | The tracker type, its board and its columns (`ready`, `doing`, `review`, `done`). |
+| `tracker.columns.backlog` | `Backlog` (file tracker only) | The column the board's New ticket adds to, and `move <id> backlog` moves to. |
 | `checks` | from the Makefile or `package.json` | The commands that must pass, for example `make lint`. |
 | `setup` | from the lockfiles | The commands that prepare a new worktree. |
 | `exclusive` | lockfiles, migrations | Paths that two tickets must not change in the same batch. |
@@ -365,6 +374,7 @@ To decrease the cost, decrease `review.lenses`, set `review.verify` to `false`, 
 | `maxFixRounds` | `2` | The maximum number of fix rounds for each ticket. |
 | `commitAtHandoff` | `true` | Commit each ready ticket locally at handoff, so waiting tickets stack on it in the same run. |
 | `review` | 3 lenses, verify, 3 votes | `lenses`, `verify`, `votes`, `file` (`REVIEW.md`), `scopeIgnore` (lockfiles: never outside the plan). |
+| `dashboard` | `{"autostart": true, "open": true}` | A run started in the background starts the web dashboard when none is running, and opens it in the browser. `autostart: false` turns that off; `SUPERSPRINT_DASHBOARD=off` does too, for CI. |
 | `pr` | the repository template | The pull request template, the ticket line, draft mode, `stack` (`chains` or `sprint`) and `ghStack`. |
 
 ## Runs
@@ -372,7 +382,9 @@ To decrease the cost, decrease `review.lenses`, set `review.verify` to `false`, 
 One engine runs every sprint, from every tool: `supersprint.py run` (`scripts/runner.py`). It runs
 each stage headless with the tool that the configuration names (`claude`, `codex` or
 `cursor-agent`). The `sprint` skill starts it with `--detach`, so it runs in the background while
-you keep working. Follow it in the panel (Claude Code) or with `sprint status`.
+you keep working. It also starts the web dashboard (`supersprint.py serve`) when none is running and
+opens the board in your browser; its output names the address. Follow the run there, in the panel
+(Claude Code), or with `sprint status`. `serve` prints the address again, and `serve --stop` ends it.
 
 Each run has a folder in `runs/<run id>/` in the state folder. It contains `run.json` (the stage
 of each ticket and the summary), `log.txt`, the prompt and result of each agent call, and the

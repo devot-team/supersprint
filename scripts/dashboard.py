@@ -78,6 +78,8 @@ LIVE_EVERY = 1.0  # seconds between refreshes while the run is live: elapsed tim
 IDLE_EVERY = 3.0  # otherwise: enough to notice a run that starts
 KEEP_SESSION = 60.0  # seconds a tab's session outlives its stream, for a reconnect
 MAX_BODY = 64 * 1024
+MAX_INPUTS = 8  # named fields in an action's input
+MAX_INPUT_ITEMS = 50  # texts in one list field (labels)
 MAX_FILTER = 200  # characters of a filter, more than any ticket name
 MAX_TICKETS = 50  # tickets one action may name
 MAX_ID = 200  # characters of a ticket id
@@ -94,6 +96,15 @@ HEADERS = {
 open_browser: Callable[[str], object] = webbrowser.open
 kill: Callable[[int, int], None] = os.kill
 
+
+
+def typed_shape(given) -> bool:
+    """Whether `/act`'s input has the shape of typed fields: a few short names, each a text or a short
+    list of texts. What each action takes, and each field's cap, is `BoardSession.act`'s to check."""
+    return isinstance(given, dict) and len(given) <= MAX_INPUTS and all(
+        isinstance(k, str) and 0 < len(k) <= MAX_ID and (
+            isinstance(v, str) or (isinstance(v, list) and len(v) <= MAX_INPUT_ITEMS and all(isinstance(x, str) for x in v)))
+        for k, v in given.items())
 
 class Tab:
     """One browser tab: its session (a screen session, or the board's), a lock around it, and what it
@@ -418,18 +429,19 @@ class Handler(BaseHTTPRequestHandler):
                     tab.seq += 1
                 answer = {"seq": tab.seq, **tab.session.payload()}
             return self._json(answer)
-        action, tickets, given = body.get("action"), body.get("tickets"), body.get("input")
+        action, tickets, given, confirms = body.get("action"), body.get("tickets"), body.get("input"), body.get("confirms")
         if not isinstance(action, str) or not action or len(action) > MAX_ID:
             return self._refuse(400, "An action is named by its id")
         if tickets is not None and not (isinstance(tickets, list) and len(tickets) <= MAX_TICKETS and all(
                 isinstance(t, str) and 0 < len(t) <= MAX_ID for t in tickets)):
             return self._refuse(400, "Tickets are a short list of ticket ids")
-        if given not in (None, {}) and not (isinstance(given, dict) and set(given) == {"answer"} and isinstance(
-                given["answer"], str) and len(given["answer"]) <= boardview.MAX_ANSWER):
-            return self._refuse(400, "The only input is a short answer")
+        if given not in (None, {}) and not typed_shape(given):
+            return self._refuse(400, "The input is a few named texts or lists of texts")
+        if confirms is not None and not (isinstance(confirms, str) and len(confirms) <= MAX_ID):
+            return self._refuse(400, "What the confirmation showed is a short fingerprint")
         with tab.lock:  # only this tab's: a `run` may take minutes, and the other tabs go on
             before = tab.state_json()
-            code, answer = tab.session.act(action, tickets or [], given or None)
+            code, answer = tab.session.act(action, tickets or [], given or None, confirms)
             if tab.state_json() != before:
                 tab.seq += 1
             answer = {"seq": tab.seq, **answer}

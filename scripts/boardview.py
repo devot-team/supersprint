@@ -23,9 +23,45 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import boardmodel  # noqa: E402
 import runmodel  # noqa: E402
 import screens  # noqa: E402
+import stacking  # noqa: E402
 
 
 MAX_ANSWER = 2000  # characters in an answer to a planner (as `supersprint.py answer` takes)
+# What each typed input may be, as `supersprint.py create` takes it: (what it is called, its cap).
+TYPED = {"answer": ("an answer", MAX_ANSWER), "title": ("a title", 200), "description": ("a description", 20000),
+         "brief": ("a brief", 4000)}
+MAX_LABELS, MAX_LABEL = 20, 50
+
+
+def typed_values(inputs: tuple[dict, ...], given: dict | None) -> dict | str:
+    """What the person typed for an action's `inputs`, checked: {name: value} (text stripped, labels a
+    list of short strings), or why it can't be taken. An unknown name, a required text that is empty,
+    text with a NUL or over its cap, and labels that are not a short list of short strings are refused."""
+    given = given if isinstance(given, dict) else {}
+    names = [i["name"] for i in inputs]
+    if not inputs:
+        return "This action takes no input." if given else {}
+    if set(given) - set(names):
+        return "This action takes only " + ", ".join(TYPED.get(n, (n, 0))[0] for n in names) + "."
+    out: dict = {}
+    for i in inputs:
+        name, raw = i["name"], given.get(i["name"])
+        if i["kind"] == "labels":
+            raw = raw or []
+            if not (isinstance(raw, list) and len(raw) <= MAX_LABELS and all(
+                    isinstance(x, str) and len(x.strip()) <= MAX_LABEL and not set(x) & {"\x00", "\n", "\r"} for x in raw)):
+                return f"Labels are at most {MAX_LABELS}, each one line of at most {MAX_LABEL} characters."
+            out[name] = list(dict.fromkeys(x.strip() for x in raw if x.strip()))
+            continue
+        what, cap = TYPED.get(name, (name, MAX_ANSWER))
+        text = raw.strip() if isinstance(raw, str) else ""
+        if i.get("required") and not text:
+            return f"Type {what} first."
+        if "\x00" in text or len(text) > cap or (name == "title" and "\n" in text):
+            return f"{what[0].upper()}{what[1:]} is plain text of at most {cap} characters" + (
+                " on one line." if name == "title" else ".")
+        out[name] = text
+    return out
 
 
 def parse_location(at: str) -> str | None:
@@ -67,6 +103,17 @@ class Details:
         self.used = set()
 
 
+def created_of(out: str) -> dict | None:
+    """The ticket `supersprint.py create` added ({id, ref}), from its JSON line, or None."""
+    try:
+        got = json.loads(out.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return None
+    if isinstance(got, dict) and isinstance(got.get("id"), str) and isinstance(got.get("ref"), str):
+        return {"id": got["id"], "ref": got["ref"]}
+    return None
+
+
 class BoardSession:
     """One tab's board: rebuilt on `refresh()`, with the drawer at `goto()`'s location and the notice
     of the last action. `inputs` is the shared feed of `board --inputs` (None: this view has no
@@ -90,6 +137,7 @@ class BoardSession:
         self.drawer: dict | None = None
         self.notice: dict | None = None
         self._state = ""
+        self._ships: dict[str, tuple[str, str]] | None = None  # each ship job's state at the last refresh
         self.refresh()
 
     # --- building ------------------------------------------------------------------------------
@@ -99,6 +147,11 @@ class BoardSession:
         moving `nowMs` is no change)."""
         now = self.clock()
         data, errors = {}, []
+        jobs = runmodel.jobs(self.reader.runs_dir, self.reader.alive)
+        ships = {j["id"]: (j["state"], j["phase"]) for j in jobs if j["kind"] == "ship"}
+        if self.inputs is not None and self._ships is not None and ships != self._ships:
+            self.inputs.stale()  # a ship built or published: its tickets' notes and the stack plan moved
+        self._ships = ships
         if self.inputs is not None:
             got, at, error = self.inputs.get()
             if isinstance(got, dict):
@@ -114,7 +167,7 @@ class BoardSession:
         stack = data.get("stack") if isinstance(data.get("stack"), dict) else None
         self.data = {"cards": listed("cards"), "notes": listed("notes")}
         self.board = boardmodel.board(self.data["cards"], self.data["notes"], stack, snaps, checks, details, project, now,
-                                      questions=questions)
+                                      questions=questions, jobs=jobs)
         self.board["errors"] = errors
         self.snap = snaps[-1] if snaps else None
         self.snaps = {snap["runId"]: snap for snap in snaps}
@@ -155,8 +208,10 @@ class BoardSession:
         return {"board": self.board, "drawer": self.drawer, "notice": self.notice, "location": self.location()}
 
     def live(self) -> bool:
-        """Whether to look again soon: a run is moving, or the tracker is not read yet."""
-        return self.board.get("glance", {}).get("state") in boardmodel.LIVE or not self.read
+        """Whether to look again soon: a job is moving (a run, or a ship, whichever the glance shows), or
+        the tracker is not read yet."""
+        return (self.board.get("glance", {}).get("state") in boardmodel.LIVE or not self.read
+                or any(j.get("state") in boardmodel.LIVE for j in self.board.get("jobs") or []))
 
     def location(self) -> str:
         return location_of(self.ticket)
@@ -169,37 +224,41 @@ class BoardSession:
         self.notice = None
         self.refresh()
 
-    def act(self, action_id: str, tickets: list[str] | None = None, given: dict | None = None) -> tuple[int, dict]:
+    def act(self, action_id: str, tickets: list[str] | None = None, given: dict | None = None,
+            confirms: str | None = None) -> tuple[int, dict]:
         """Run an action of the board just built: (HTTP status, answer). An unknown id is 404; one the
         board does not offer for those tickets is 409 with the reason, and runs nothing. `given` is
-        what the person typed, for an action that takes text ({"answer": "…"}); any other action, or
-        text that is empty or too long, is 400."""
+        what the person typed, by the action's input names ({"answer": "…"}, or a new ticket's
+        {"title", "description", "labels"}); a name it does not take, or text that is empty or too
+        long, is 400 (`typed_values`). `confirms` is the action's `confirms` the page showed
+        (ship): when the board just built shows something else, it is 409 and runs nothing."""
         known = next((a for a in screens.ACTIONS if a.id == action_id), None)
         if known is None:
             return 404, {"ok": False, "notice": {"text": f"There is no action “{action_id}”.", "tone": "error"}}
-        refuse = lambda text: (400, {"ok": False, "notice": {"text": text, "tone": "error"}})  # noqa: E731
-        if known.input is None and given:
-            return refuse("This action takes no input.")
-        text = ""
-        if known.input is not None:
-            raw = (given or {}).get(known.input["name"]) if isinstance(given, dict) else None
-            if set(given or {}) - {known.input["name"]}:
-                return refuse("This action takes only an answer.")
-            text = raw.strip() if isinstance(raw, str) else ""
-            if not text:
-                return refuse("Type an answer first.")
-            if "\x00" in text or len(text) > MAX_ANSWER:
-                return refuse(f"An answer is plain text of at most {MAX_ANSWER} characters.")
+        typed = typed_values(known.inputs, given)
+        if isinstance(typed, str):
+            return 400, {"ok": False, "notice": {"text": typed, "tone": "error"}}
         self.refresh()
         got = boardmodel.action_context(self.board, self.data, self.snap, action_id, tickets)
         if isinstance(got, str):
             return 409, {"ok": False, "notice": {"text": got, "tone": "error"}}
         action, c = got
-        if text:
-            c = dataclasses.replace(c, given=text)
-        text, tone, ok = screens.run_action(self.run_command, action, c)
+        if action.page_only and (not confirms or confirms != stacking.digest(c.shown)):
+            return 409, {"ok": False, "notice": {"text": "What it runs changed since the confirmation showed it: "
+                                                         "look at it again.", "tone": "error"}}
+        if typed:
+            c = dataclasses.replace(c, typed=typed, given=typed.get("answer", ""))
+        out: list[str] = []
+
+        def run(argv: list[str]) -> tuple[int, str, str]:
+            got = self.run_command(argv)
+            out.append(got[1])
+            return got
+
+        text, tone, ok = screens.run_action(run if self.run_command else None, action, c)
         if ok and self.inputs is not None:
-            self.inputs.stale()  # a started or marked ticket moves on the board
+            self.inputs.stale()  # a started, marked, moved or new ticket moves on the board
         self.notice = {"text": text, "tone": tone}
         self.refresh()
-        return 200, {"ok": ok, **self.payload()}
+        created = created_of(out[-1]) if ok and out and action.id == "new-ticket" else None
+        return 200, {"ok": ok, **self.payload(), **({"created": created} if created else {})}

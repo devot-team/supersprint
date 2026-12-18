@@ -37,8 +37,13 @@ $AL run <ids...> --detach            # add --plan if the user asked for --plan, 
 ```
 
 The command prepares a worktree for each ticket, runs the setup commands and refreshes the brief.
-Then it starts the loop in the background and prints `{run, pid, log, tickets}`. It writes
+Then it starts the loop in the background and prints `{run, pid, log, tickets, dashboard}`. It writes
 skipped tickets to stderr: report them. Asking for this skill is the user's approval to run it.
+
+`dashboard` is the web dashboard: the run started it, or found it running, and a new one opens in
+the browser by itself. Give the user its `url` in one line: the board shows the run live and runs
+its actions. When `dashboard` has an `error` instead, say so in one line and that
+`$AL serve` starts it by hand. With no `dashboard` it is turned off: say nothing.
 
 A run takes from a few minutes to an hour. Do not wait for it in this turn. Tell the user the run
 id and that `/supersprint:sprint status` reports on it. In Claude Code, the supersprint pane opens by

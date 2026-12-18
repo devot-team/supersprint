@@ -481,6 +481,87 @@ class ReadTest(Base):
         self.assertIsNone(runmodel.build(self.run_dir, ms("2026-10-27T11:40:00"), alive=lambda pid: True, git=runcase.fake_git))
 
 
+class JobsTest(Base):
+    """A ship job's folder (`job.json`, no run.json) is not a run: every reader that takes the newest
+    run.json for the newest run reads past it, and `jobs()` reads it."""
+
+    BUILDING, WAITING = "ship-20261027-114500", "ship-20261027-114600"
+
+    def setUp(self):
+        super().setUp()
+        self.case = fixture()
+        self.run_dir = runcase.materialize(self.case, self.tmp)
+        self.runs = self.run_dir.parent
+        self.alive = runcase.write_jobs(self.runs, [  # both newer than the sprint run
+            {"id": self.BUILDING, "mtime": "2026-10-27T11:45:00",
+             "job": {"kind": "ship", "created": "2026-10-27T11:45:00", "phase": "build", "pid": 999, "ids": ["825"]}},
+            {"id": self.WAITING, "mtime": "2026-10-27T11:46:00", "log": ["2026-10-27T11:46:30 built: confirm the push"],
+             "job": {"kind": "ship", "created": "2026-10-27T11:46:00", "phase": "waiting", "pid": 998, "squash": True}},
+        ])
+
+    def cli(self, *args: str) -> str:
+        out, cwd = io.StringIO(), os.getcwd()
+        os.chdir(self.tmp)
+        try:
+            with mock.patch.object(runmodel, "clock", lambda: ms(self.case["now"])), \
+                    mock.patch.object(runner, "pid_alive", lambda pid: True), \
+                    mock.patch.object(runmodel, "git_run", runcase.fake_git), \
+                    mock.patch.object(al.os, "kill", lambda pid, sig: None), redirect_stdout(out):
+                al.main(list(args))
+        finally:
+            os.chdir(cwd)
+        return out.getvalue()
+
+    def test_a_job_folder_newer_than_the_run_changes_nothing_for_the_runs(self):
+        now = ms(self.case["now"])
+        self.assertEqual(runmodel.runs(self.runs), [runcase.RUN_ID])
+        self.assertEqual([s["runId"] for s in runmodel.snapshots(self.runs, now, lambda pid: True)], [runcase.RUN_ID])
+        self.assertEqual(json.loads(self.cli("status", "--json"))["id"], runcase.RUN_ID)
+        self.assertEqual(json.loads(self.cli("snapshot"))["runId"], runcase.RUN_ID)
+        self.assertEqual(json.loads(self.cli("stop")), {"run": runcase.RUN_ID, "stopping": "all"})
+        with self.assertRaises(SystemExit) as e:
+            self.cli("answer", self.WAITING, "824", "yes")
+        self.assertEqual(e.exception.code, f"No run {self.WAITING}.")
+
+    def test_jobs_reads_a_dead_process_mid_build_as_stopped_and_a_built_one_as_waiting(self):
+        jobs = runmodel.jobs(self.runs, self.alive)
+        self.assertEqual([(j["id"], j["kind"], j["state"], j["phase"]) for j in jobs],
+                         [(self.BUILDING, "ship", "stopped", "build"), (self.WAITING, "ship", "waiting", "waiting")])
+        self.assertEqual((jobs[0]["ids"], jobs[0]["createdMs"], jobs[1]["squash"], jobs[1]["log"]),
+                         (["825"], ms("2026-10-27T11:45:00"), True, ["2026-10-27T11:46:30 built: confirm the push"]))
+        self.assertEqual(runmodel.jobs(self.runs, lambda pid: pid == 999)[0]["state"], "running")
+        (self.runs / self.BUILDING / "job.json").write_text("{not json")
+        self.assertEqual([j["id"] for j in runmodel.jobs(self.runs, self.alive)], [self.WAITING])
+        self.assertNotIn("drafts", jobs[0])  # a ship has no plan fields
+
+    def test_jobs_reads_a_plan_job_s_brief_question_drafts_and_decisions(self):
+        plan = "plan-20261027-114700"
+        question = {"text": "Migrate the old runs?", "options": ["Yes", "No", 3], "plan": "plan"}
+        runcase.write_jobs(self.runs, [{"id": plan, "mtime": "2026-10-27T11:47:00", "job": {
+            "kind": "plan", "created": "2026-10-27T11:47:00", "phase": "waiting", "pid": 997, "brief": "Make runs cheap",
+            "question": question, "usage": {"tokens": 120, "costUsd": "lots"}}, "files": {
+            "drafts.json": [{"id": "draft-1", "title": "Archive", "why": "Disk", "description": "d", "labels": ["runs"],
+                             "blockedBy": [], "replaces": "902"},
+                            {"id": "draft-2", "title": "Index", "why": "", "description": "", "labels": [],
+                             "blockedBy": ["draft-1"], "replaces": None},
+                            {"id": "draft-3", "title": "Delete", "why": "", "description": "", "labels": [], "blockedBy": [],
+                             "replaces": None}, "junk"],
+            "decisions.json": {"draft-1": {"status": "edited", "title": "Archive old runs", "labels": [],
+                                           "ticket": {"id": "905", "ref": "#905"}},
+                               "draft-2": {"status": "nonsense"}, "draft-3": {"status": "dropped"}}}}])
+        [job] = [j for j in runmodel.jobs(self.runs, self.alive) if j["id"] == plan]
+        self.assertEqual((job["kind"], job["state"], job["brief"], job["usage"]),
+                         ("plan", "waiting", "Make runs cheap", {"tokens": 120, "costUsd": None}))
+        self.assertEqual(job["question"], {"text": "Migrate the old runs?", "options": ["Yes", "No"], "plan": "plan", "answer": None})
+        self.assertEqual([(d["id"], d["status"], d["title"], d["labels"], d["ticket"]) for d in job["drafts"]],
+                         [("draft-1", "edited", "Archive old runs", [], {"id": "905", "ref": "#905"}),
+                          ("draft-2", "proposed", "Index", [], None), ("draft-3", "dropped", "Delete", [], None)])
+        self.assertEqual((job["drafts"][0]["description"], job["drafts"][0]["replaces"]), ("d", "902"))
+        runner.add_answer(self.runs / plan, "plan", question, "Yes")
+        [job] = [j for j in runmodel.jobs(self.runs, self.alive) if j["id"] == plan]
+        self.assertEqual(job["question"]["answer"]["text"], "Yes")
+
+
 class GoldenTest(Base):
     """`snapshot --json` on the fixture run folders prints the checked-in golden files exactly."""
 

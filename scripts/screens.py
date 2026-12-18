@@ -767,13 +767,20 @@ class Context:
     """What an action reads: the screen shown (run, ticket, agent, board, runs or ship), the shown run's
     snapshot, the ticket an action on a ticket is for (the open one, else the focused row's), and on
     the Board the tickets chosen (the selected ones, else the focused card) with their refs, and what the
-    person typed for an action that takes text (the board's answer to a planner)."""
+    person typed for an action that takes text: `given` for the board's answer to a planner, `typed`
+    by input name for the rest (a new ticket's title, description and labels). On the board page,
+    `tracker` is what the board knows of the tracker ({kind, create, backlog}: `board --inputs`)."""
     screen: str
     snap: dict | None
     target: dict | None
     chosen: tuple[str, ...] = ()
     refs: str = ""
     given: str = ""
+    squash: tuple[str, ...] = ()  # of the chosen tickets, those the person agreed to squash into one commit
+    shown: tuple[str, ...] = ()  # what a ship's confirmation shows: the stack plan and its commands, one per line
+    confirmed: tuple[str, ...] = ()  # each shown stack's commands as a fingerprint: the ship publishes only those
+    typed: dict | None = None  # what the person typed, by input name
+    tracker: dict | None = None  # the board page's tracker: {kind, create, backlog}
 
 
 @dataclass(frozen=True)
@@ -791,9 +798,16 @@ class Action:
     # runs, and why it can't run here. Both are safe to call when the action does not apply.
     sentence: Callable[[Context], str] | None = None
     why_not: Callable[[Context], str] | None = None
-    # What the person types for it ({name, kind, placeholder}), or None. An action that takes text runs
-    # only from the board, which has the field: the screens never offer it on a key.
-    input: dict | None = None
+    # What the person types for it, each {name, kind, placeholder?, required?}. An action that takes
+    # text runs only from the board, which has the fields: the screens never offer it on a key.
+    inputs: tuple[dict, ...] = ()
+    # Offered only on the board page, whose confirmation shows what the person must see first (a
+    # ship's stack plan and commands); the screens and the TUI keep their own way (the Ship screen's
+    # request).
+    page_only: bool = False
+    # Where the board offers it, when that is neither the board nor a ticket: "job", for an action on a
+    # plan job's draft or on the plan job itself (its question, adding its drafts).
+    scope: str = ""
 
     def applies(self, c: Context) -> bool:
         if c.screen not in self.screens or (c.screen in RUN_SCREENS and c.snap is None):
@@ -818,6 +832,86 @@ def _handoff_failed(t: dict) -> bool:
 
 
 BOARD = frozenset({"board"})
+# The board page's own screen: no screen of the panel, the screens page or the TUI is it, so its
+# actions (a new ticket, a move between Backlog and Ready) are offered on the board page alone.
+PAGE = frozenset({"page"})
+
+
+def _tracker_why(c: Context) -> str:
+    """Why the board can't add a ticket, or ''."""
+    t = c.tracker
+    if not t:
+        return "The tracker is not read yet."
+    if t.get("create"):
+        return str(t["create"])
+    if not t.get("backlog"):
+        return "Set tracker.columns.backlog in the config."
+    return ""
+
+
+def _title(c: Context) -> str:
+    return str((c.typed or {}).get("title") or "").strip()
+
+
+def _new_ticket_argv(c: Context) -> list[str]:
+    typed = c.typed or {}
+    # `--name=value`, so that text starting with "-" is never read as a flag
+    return ["create", f"--title={_title(c)}", f"--desc={typed.get('description') or ''}",
+            *[f"--label={label}" for label in typed.get("labels") or []]]
+
+
+def _created(out: str) -> str:
+    try:
+        got = json.loads(out.strip().splitlines()[-1])
+        return f"Added {got['ref']} to the {got['column']}"
+    except (ValueError, IndexError, KeyError, TypeError):
+        return out.strip() or "Added the ticket"
+
+
+def _column(c: Context) -> str:
+    return (c.target or {}).get("column") or ""
+
+
+# A plan job and its drafts, on the board page. A draft action's target is the board's draft ({kind:
+# "draft", id, jobId, status, title, ticket}); a job action's is the board's plan job ({kind: "job", id,
+# question, answered, accepted}); Plan tickets' is the plan job still running or waiting, if any.
+
+def _is(c: Context, kind: str) -> bool:
+    return (c.target or {}).get("kind") == kind
+
+
+def _open_draft(c: Context) -> bool:
+    return _is(c, "draft") and not c.target.get("ticket")
+
+
+def _draft_title(c: Context) -> str:
+    return str((c.target or {}).get("title") or "the draft")
+
+
+def _edit_draft_argv(c: Context) -> list[str]:
+    typed = c.typed or {}
+    labels = typed.get("labels") or []
+    # `--name=value`, so that text starting with "-" is never read as a flag; `--label=` alone clears them
+    return ["draft", c.target["jobId"], c.target["id"], "edit", f"--title={_title(c)}",
+            f"--desc={typed.get('description') or ''}", *([f"--label={x}" for x in labels] or ["--label="])]
+
+
+def _drafts_added(out: str) -> str:
+    try:
+        got = json.loads(out.strip().splitlines()[-1])
+        added, rewritten = len(got.get("added") or []), len(got.get("rewritten") or [])
+        column = got.get("column") or "Backlog"
+    except (ValueError, IndexError, AttributeError, TypeError):
+        return out.strip() or "Added the drafts"
+    text = f"Added {added} ticket{'' if added == 1 else 's'} to the {column}"
+    return text + (f" · rewrote {rewritten}" if rewritten else "")
+
+
+def _plan_job_why(c: Context) -> str:
+    if c.target:
+        return ("The planner's question is waiting for you." if c.target.get("state") == "waiting"
+                else "A plan job is already drafting tickets.")
+    return _tracker_why(c)
 
 ACTIONS: tuple[Action, ...] = (
     Action("stop-run", "x", RUN_SCREENS, False,
@@ -880,7 +974,7 @@ ACTIONS: tuple[Action, ...] = (
            sentence=lambda c: f"Send this answer to {_ref(c)}'s planner? It plans the ticket again with it"
                               + ("; the run resumes." if c.snap and c.snap["liveness"] == "stopped" else "."),
            why_not=lambda c: "Only a planner's question can be answered.",
-           input={"name": "answer", "kind": "text", "placeholder": "Your answer"}),
+           inputs=({"name": "answer", "kind": "text", "placeholder": "Your answer", "required": True},)),
     # the sprint skill's own command: `run <ids> --detach`
     Action("start", "g", BOARD, False,
            when=lambda c: bool(c.chosen),
@@ -898,7 +992,129 @@ ACTIONS: tuple[Action, ...] = (
            done=lambda c, out: f"Planning {c.refs}",
            sentence=lambda c: f"Plan {c.refs or 'the ready tickets'} without building? You can build the plans later.",
            why_not=lambda c: "No ticket is ready to plan."),
+    # The ship skill's own command as one job: `ship` builds the stacks, then pushes and opens the
+    # pull requests. On the board, `chosen` is the tickets to ship in stack order, `shown` what
+    # `stack plan` says and its push and PR commands (the confirmation shows them, and without them
+    # nothing ships), `confirmed` those commands as the job checks its build's against, and `target`
+    # a ship job that is running.
+    Action("ship", "u", BOARD, False,
+           when=lambda c: bool(c.chosen) and bool(c.shown) and bool(c.confirmed) and not c.target,
+           label=lambda c: "ship",
+           confirm=lambda c: f"press u again to ship {c.refs}",
+           argv=lambda c: ["ship", *c.chosen, *(["--squash"] if c.squash else []),
+                           *[x for d in c.confirmed for x in ("--confirmed", d)], "--detach"],
+           done=lambda c, out: "Shipping",
+           sentence=lambda c: f"Ship {c.refs or 'the tickets to ship'}? This builds their PR stacks, then runs the push "
+                              "and PR commands below; the build fills in each commit and the remote tip it read."
+                              + _squashed(c) + ("\n\n" + "\n".join(c.shown) if c.shown else ""),
+           why_not=lambda c: ("A ship is already running." if c.target else "Nothing is ready to ship." if not c.chosen
+                              else "The stack plan's commands for these tickets could not be read, so there is nothing to confirm."),
+           page_only=True),
+    # The tracker's `create` (`supersprint.py create`): a new ticket in the backlog column.
+    Action("new-ticket", "n", PAGE, False,
+           when=lambda c: not _tracker_why(c),
+           label=lambda c: "new ticket",
+           confirm=lambda c: "press n again to add the ticket",
+           argv=_new_ticket_argv,
+           done=lambda c, out: _created(out),
+           sentence=lambda c: f"Add “{_title(c) or 'the ticket'}” to the {(c.tracker or {}).get('backlog') or 'Backlog'}?",
+           why_not=lambda c: _tracker_why(c) or "The ticket can't be added now.",
+           inputs=({"name": "title", "kind": "text", "placeholder": "Title", "required": True},
+                   {"name": "description", "kind": "markdown", "placeholder": "Why, and what to build"},
+                   {"name": "labels", "kind": "labels", "placeholder": "Labels"})),
+    # Choosing what the next sprint takes: the target is the board's ticket ({id, ref, column}).
+    Action("move-to-ready", "]", PAGE, True,
+           when=lambda c: _column(c) == "backlog",
+           label=lambda c: f"move {_ref(c)} to Ready",
+           confirm=lambda c: f"press ] again to move {_ref(c)} to Ready",
+           argv=lambda c: ["move", c.target["id"], "ready"],
+           done=lambda c, out: f"Moved {_ref(c)} to Ready",
+           sentence=lambda c: f"Move {_ref(c)} to Ready? The next sprint can start it.",
+           why_not=lambda c: "Only a ticket in the Backlog can move to Ready."),
+    Action("move-to-backlog", "[", PAGE, True,
+           when=lambda c: _column(c) == "ready" and bool((c.tracker or {}).get("backlog")),
+           label=lambda c: f"move {_ref(c)} to the Backlog",
+           confirm=lambda c: f"press [ again to move {_ref(c)} to the Backlog",
+           argv=lambda c: ["move", c.target["id"], "backlog"],
+           done=lambda c, out: f"Moved {_ref(c)} to the Backlog",
+           sentence=lambda c: f"Move {_ref(c)} to the Backlog? The next sprint leaves it.",
+           why_not=lambda c: ("Only a ready ticket that is not running can move to the Backlog."
+                              if (c.tracker or {}).get("backlog") else "Set tracker.columns.backlog in the config.")),
+    # A plan job (`supersprint.py plan`): one planner drafts tickets for a brief; the target is the plan job
+    # still running or waiting, when there is one.
+    Action("plan-job", "d", PAGE, False,
+           when=lambda c: not c.target and not _tracker_why(c),
+           label=lambda c: "plan tickets",
+           confirm=lambda c: "press d again to start planning",
+           argv=lambda c: ["plan", "--detach", "--", str((c.typed or {}).get("brief") or "")],
+           done=lambda c, out: "Planning · the drafts appear on the board",
+           sentence=lambda c: "Start a plan job for this brief? A planner drafts tickets for you to accept, edit or drop.",
+           why_not=lambda c: _plan_job_why(c) or "Tickets can't be planned now.",
+           inputs=({"name": "brief", "kind": "markdown", "placeholder": "What should the next sprint deliver?",
+                    "required": True},)),
+    Action("answer-job", "a", PAGE, True,
+           when=lambda c: _is(c, "job") and bool(c.target.get("question")) and not c.target.get("answered"),
+           label=lambda c: "answer the planner",
+           confirm=lambda c: "press a again to send this answer to the planner",
+           argv=lambda c: ["answer", c.target["id"], "--", c.given],
+           done=lambda c, out: "Answered · the planner drafts again with it",
+           sentence=lambda c: "Send this answer to the planner? It drafts the tickets again with it.",
+           why_not=lambda c: "Only a plan job's open question can be answered.",
+           inputs=({"name": "answer", "kind": "text", "placeholder": "Your answer", "required": True},),
+           scope="job"),
+    Action("accept-draft", "+", PAGE, True,
+           when=lambda c: _open_draft(c) and c.target.get("status") not in ("accepted", "edited"),
+           label=lambda c: "accept",
+           confirm=lambda c: "press + again to accept the draft",
+           argv=lambda c: ["draft", c.target["jobId"], c.target["id"], "accept"],
+           done=lambda c, out: f"Accepted “{_draft_title(c)}”",
+           sentence=lambda c: f"Accept “{_draft_title(c)}”? Add accepted to backlog makes it a ticket.",
+           why_not=lambda c: "Only a draft that is not accepted or added yet can be accepted.",
+           scope="job"),
+    Action("drop-draft", "-", PAGE, True,
+           when=lambda c: _open_draft(c) and c.target.get("status") != "dropped",
+           label=lambda c: "drop",
+           confirm=lambda c: "press - again to drop the draft",
+           argv=lambda c: ["draft", c.target["jobId"], c.target["id"], "drop"],
+           done=lambda c, out: f"Dropped “{_draft_title(c)}”",
+           sentence=lambda c: f"Drop “{_draft_title(c)}”? It is not added; you can accept it again later.",
+           why_not=lambda c: "Only a draft that is not dropped or added yet can be dropped.",
+           scope="job"),
+    Action("edit-draft", "e", PAGE, True,
+           when=_open_draft,
+           label=lambda c: "edit",
+           confirm=lambda c: "press e again to save the draft",
+           argv=_edit_draft_argv,
+           done=lambda c, out: f"Saved “{_title(c) or _draft_title(c)}” · it is accepted",
+           sentence=lambda c: f"Save your changes to “{_title(c) or _draft_title(c)}”? An edited draft is accepted.",
+           why_not=lambda c: "Only a draft that is not added yet can be edited.",
+           inputs=({"name": "title", "kind": "text", "placeholder": "Title", "required": True},
+                   {"name": "description", "kind": "markdown", "placeholder": "Why, and what to build"},
+                   {"name": "labels", "kind": "labels", "placeholder": "Labels"}),
+           scope="job"),
+    Action("add-drafts", "A", PAGE, True,
+           when=lambda c: _is(c, "job") and bool(c.target.get("accepted")) and not _tracker_why(c),
+           label=lambda c: "add accepted to backlog",
+           confirm=lambda c: "press A again to add the accepted drafts",
+           argv=lambda c: ["draft", c.target["id"], "--add"],
+           done=lambda c, out: _drafts_added(out),
+           sentence=lambda c: (f"Add {(c.target or {}).get('accepted') or 'the'} accepted draft{'' if (c.target or {}).get('accepted') == 1 else 's'}"
+                               f" to the {(c.tracker or {}).get('backlog') or 'Backlog'}? Each becomes a ticket; "
+                               "a draft that rewrites a backlog ticket changes it in place."),
+           why_not=lambda c: _tracker_why(c) or "Accept or edit a draft first.",
+           scope="job"),
 )
+
+
+def _squashed(c: Context) -> str:
+    """What the ship's question says about the tickets it squashes, or ''."""
+    if not c.squash:
+        return ""
+    refs = c.refs.split()
+    named = [refs[c.chosen.index(t)] if t in c.chosen and len(refs) == len(c.chosen) else f"#{t}" for t in c.squash]
+    if len(named) == 1:
+        return f" {named[0]} is squashed into one commit."
+    return f" {' '.join(named)} are each squashed into one commit."
 
 
 Runner = Callable[[list[str]], tuple[int, str, str]]  # argv for supersprint.py -> (exit code, stdout, stderr)
@@ -1121,7 +1337,7 @@ class Session:
     def offered(self) -> list[Action]:
         """The actions that apply to what is shown and focused."""
         c = self._context()
-        return [a for a in ACTIONS if a.input is None and a.applies(c)]
+        return [a for a in ACTIONS if not a.inputs and not a.page_only and a.applies(c)]
 
     @staticmethod
     def _aim(c: Context) -> str | None:

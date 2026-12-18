@@ -9,17 +9,25 @@
   <script src="/board.js" defer></script>
 </head>
 <body>
+  <div class="page">
   <header class="top">
     <div class="project">
+      <span class="brand">supersprint</span>
+      <span class="slash" aria-hidden="true">/</span>
       <h1 id="project">supersprint</h1>
-      <p id="sprint" class="quiet"></p>
+      <p id="sprint"></p>
     </div>
     <div class="top-actions">
       <div id="actions" class="actions" role="toolbar" aria-label="Board actions"></div>
       <a class="classic" href="/screens">Classic view</a>
-      <button id="help-button" type="button" class="ghost" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">?</button>
+      <button id="help-button" type="button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">?</button>
     </div>
   </header>
+
+  <nav id="tabs" class="tabs" aria-label="Screens">
+    <button type="button" data-screen="board" aria-current="page"><span>Board</span></button>
+    <button type="button" data-screen="drafts"><span>Drafts</span><span id="drafts-count" class="count" hidden></span></button>
+  </nav>
 
   <main>
     <section id="strip" class="strip" aria-live="polite"><p class="quiet">Connecting…</p></section>
@@ -28,8 +36,20 @@
       <h2>Needs you</h2>
       <ul id="attention-list"></ul>
     </section>
+    <section id="drafts" class="drafts" aria-labelledby="drafts-title" hidden>
+      <div class="drafts-head">
+        <div>
+          <h2 id="drafts-title">Drafts from the planner</h2>
+          <p id="drafts-job" class="quiet"></p>
+        </div>
+        <div id="drafts-actions" class="actions"></div>
+      </div>
+      <p id="drafts-none" class="none" hidden>No drafts right now. Plan tickets, and the planner's drafts land here for you to accept, edit or drop.</p>
+      <ul id="drafts-list"></ul>
+    </section>
     <section id="columns" class="columns" aria-label="Board"></section>
   </main>
+  </div>
 
   <aside id="drawer" class="drawer" aria-label="Ticket" hidden>
     <div class="drawer-head">
@@ -46,9 +66,21 @@
   <dialog id="confirm" class="sheet">
     <form method="dialog">
       <p id="confirm-text"></p>
+      <pre id="confirm-detail" hidden></pre>
       <div class="sheet-buttons">
         <button value="cancel" type="submit" class="ghost">Cancel</button>
         <button id="confirm-ok" value="ok" type="submit" class="primary">Confirm</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="form" class="sheet form" aria-labelledby="form-title">
+    <form method="dialog">
+      <h2 id="form-title"></h2>
+      <div id="form-fields" class="fields"></div>
+      <div class="sheet-buttons">
+        <button id="form-cancel" type="button" class="ghost">Cancel</button>
+        <button id="form-ok" value="ok" type="submit" class="primary">OK</button>
       </div>
     </form>
   </dialog>

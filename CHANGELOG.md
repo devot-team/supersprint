@@ -7,6 +7,12 @@ minor version can change configuration keys, and its entry says how to update.
 
 ### Added
 
+- **The dashboard starts with a run.** `run --detach` (what the sprint skill runs, and the board's
+  Start) starts the web dashboard when none is running, opens the board in the browser, and names
+  its address in its output; the sprint skill gives it to you. A dashboard already running is
+  reused, and no page opens again. Turn it off with `"dashboard": {"autostart": false}` in the
+  config, or `SUPERSPRINT_DASHBOARD=off` (CI); `"open": false` starts it without opening the page.
+
 - **`supersprint.py board`: the board as data for the dashboard.** It prints the whole board as one
   JSON document: six columns (backlog, ready, running, needs you, to ship, shipped), each card with
   four pipeline dots and one status line in words ("Review round 1 · 2 of 3 lenses", "Stack 2 of 2 ·
@@ -37,6 +43,41 @@ minor version can change configuration keys, and its entry says how to update.
   never asks the same thing twice. A live run picks the answer up itself, a stopped run resumes, and a
   finished run runs that ticket alone again (`run --resume <run> --only <id>`), leaving the other
   tickets' handoff notes as they are. The band says when an answer was sent.
+- **Ship from the board as a job.** `supersprint.py ship [ids] [--squash] [--detach]` ships the
+  ready tickets as one job. It builds the PR stacks, checks that nothing moved since the build, then
+  runs each stack's push and PR commands, stopping a stack at its first failure. It marks each
+  ticket whose pull request opened as shipped with its link and moves it to review. It writes a
+  default PR body from the template unless one was written after the build. On the board, **Ship**
+  (`u`) asks once. Its confirmation shows what `stack plan` says and the push and PR commands, with
+  the commit and the lease the build fills in. The job publishes only those: when the stacks
+  changed since the confirmation, the page or the job refuses and nothing is pushed. The job shows
+  in the strip. `stack plan` now gives
+  each stack those commands as `preview`. With `--hold` the job stops after the build, with the
+  exact commands, and `ship --publish <job>` publishes it. The ship skill calls `ship --hold`, so it
+  still shows the built commands before it asks.
+- **New ticket and Move on the board.** `supersprint.py create --title=T [--desc=D] [--label L]...
+  [--blocker ID]...` adds a ticket to the tracker's backlog column and prints `{id, ref, column}` as
+  one JSON line. The file tracker supports it first: a new ticket takes `tracker.idPrefix` if set,
+  else the prefix of the file's last ticket, numbered one past the highest with that prefix, and the
+  file is written whole each time. On the board, **New ticket** (`n`) opens a form for the title,
+  description and labels, asks once, and opens the new ticket's drawer; on GitHub, Jira and Trello
+  it is disabled with the reason. A Backlog card moves to Ready (`]`) and a Ready card to the
+  Backlog (`[`), from its drawer or the buttons it shows on hover, through `move`.
+- **Plan jobs that draft tickets.** `supersprint.py plan [--detach] -- "<brief>"` starts a plan job in
+  `runs/plan-<time>`: one planner reads the project brief, the Backlog and Ready tickets and your
+  brief, and drafts at most 12 small tickets (title, why, description, labels, what each waits for,
+  and the backlog ticket it rewrites, if any), which are capped and checked before they are kept.
+  When the planner needs a decision it asks one question, answered with `answer <job> -- "<text>"`
+  as a ticket's is; the job then drafts again with the answer. `draft <job> <draft> accept|edit|drop`
+  records your decision on a draft, and `draft <job> --add` adds the accepted ones to the backlog in
+  the order they wait on each other, rewriting a backlog ticket in place where a draft says so, and
+  recording each new ticket against its draft, so running it again adds nothing twice. On the board,
+  **Plan tickets** (`d`) takes the brief, the planner's question is answered in the needs-you band,
+  and the drafts are cards under it with Accept (`+`), Edit (`e`) and Drop (`-`), and **Add accepted
+  to backlog** (`A`).
+- **`tracker.columns.backlog`** names the column new tickets go to and `move <id> backlog` moves to.
+  The file tracker defaults to `Backlog`; the other trackers have no default, so New ticket and
+  moving to the backlog stay off until it is set.
 - **`supersprint.py tui`: the dashboard's screens in the terminal**, for tmux and SSH. It shows the
   same screens as `serve`, with the same keys, live. In a narrow terminal it drops cost, then tokens,
   the context bar and the model before it cuts names. It needs Textual (run it with

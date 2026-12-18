@@ -28,6 +28,7 @@ import boardview  # noqa: E402
 import dashboard  # noqa: E402
 import runcase  # noqa: E402
 import screens  # noqa: E402
+import stacking  # noqa: E402
 import supersprint as al  # noqa: E402
 from runcase import board_case, fixture, ms  # noqa: E402
 from test_boardview import inputs_of  # noqa: E402
@@ -401,6 +402,58 @@ class BoardTest(Base):
         self.act(event["tab"], action="stop-ticket", tickets=["824"])
         self.assertEqual(self.calls[-1], ["stop", runcase.RUN_ID, "--ticket", "824"])
 
+    def test_act_ships_the_tickets_to_ship_as_a_job(self):
+        event, res = self.first_event("/events?view=board")
+        self.addCleanup(res.close)
+        ship = next(a for a in event["board"]["actions"] if a["id"] == "ship")
+        commands = self.inputs["stack"]["stacks"][0]["preview"]
+        self.assertEqual((ship["enabled"], ship["confirm"]),
+                         (True, "Ship #825? This builds their PR stacks, then runs the push and PR commands below; the "
+                                "build fills in each commit and the remote tip it read.\n\nStack 1 on main: #825\n\n"
+                                + "\n".join(commands)))
+        self.act(event["tab"], 409, action="ship", tickets=[])  # without what its sheet showed, it does not run
+        self.act(event["tab"], 400, action="ship", tickets=[], confirms=["not", "a", "fingerprint"])
+        self.assertEqual(self.calls, [])
+        answer = self.act(event["tab"], action="ship", tickets=[], confirms=ship["confirms"])
+        self.assertEqual(self.calls, [["ship", "825", "--confirmed", stacking.digest(commands), "--detach"]])
+        self.assertEqual((answer["ok"], answer["notice"]), (True, {"text": "Shipping", "tone": "ok"}))
+        self.act(event["tab"], 404, action="publish", tickets=[])  # one confirmation: there is no second action
+        self.assertEqual(len(self.calls), 1)
+
+    def test_act_takes_a_new_tickets_fields_and_a_move(self):
+        event, res = self.first_event("/events?view=board")
+        self.addCleanup(res.close)
+        tab = event["tab"]
+        answer = self.act(tab, action="new-ticket", tickets=[],
+                          input={"title": "Search runs", "description": "## Why\nFind one.", "labels": ["runs"]})
+        self.assertEqual(self.calls, [["create", "--title=Search runs", "--desc=## Why\nFind one.", "--label=runs"]])
+        self.assertTrue(answer["ok"])
+        ready = next(t["id"] for t in event["board"]["tickets"] if t["column"] == "ready")
+        self.act(tab, action="move-to-backlog", tickets=[ready])
+        self.assertEqual(self.calls[-1], ["move", ready, "backlog"])
+        for bad in ({"title": 5}, {"title": "x", "labels": [1]}, {"title": "x", "labels": "bug"}, {"": "x"},
+                    {"x" * 201: "y"}, {f"f{i}": "x" for i in range(9)}, {"title": {"nested": "x"}},
+                    {"title": "x", "labels": ["l"] * 51}):
+            with self.subTest(input=bad):
+                self.act(tab, 400, action="new-ticket", tickets=[], input=bad)
+        self.act(tab, 400, action="new-ticket", tickets=[], input={"title": "x", "owner": "me"})  # a name it does not take
+        self.assertEqual(len(self.calls), 2)
+
+    def test_act_takes_a_draft_by_its_id(self):
+        runcase.write_jobs(self.state / "runs", board_case("planning")["jobs"])  # a plan job beside the run, with drafts
+        event, res = self.first_event("/events?view=board")
+        self.addCleanup(res.close)
+        tab = event["tab"]
+        self.assertEqual([d["id"] for d in event["board"]["drafts"]], ["draft-1", "draft-2", "draft-3", "draft-4"])
+        answer = self.act(tab, action="accept-draft", tickets=["draft-4"])
+        self.assertEqual((answer["ok"], self.calls), (True, [["draft", "plan-20261027-084000", "draft-4", "accept"]]))
+        self.act(tab, action="edit-draft", tickets=["draft-1"], input={"title": "Archive", "labels": []})
+        self.assertEqual(self.calls[-1], ["draft", "plan-20261027-084000", "draft-1", "edit", "--title=Archive", "--desc=", "--label="])
+        self.act(tab, 409, action="accept-draft", tickets=["draft-1"])  # accepted already
+        self.act(tab, 409, action="accept-draft", tickets=["../../etc"])
+        self.act(tab, 400, action="accept-draft", tickets=["x" * 201])
+        self.assertEqual(len(self.calls), 2)
+
     def test_act_refuses_what_the_board_does_not_offer(self):
         event, res = self.first_event("/events?view=board")
         self.addCleanup(res.close)
@@ -502,6 +555,52 @@ class RecordTest(Base):
         self.assertEqual(seen["mode"], 0o600)
         self.assertEqual(log.stat().st_mode & 0o777, 0o600)
         self.assertIn(self.server.url, out.getvalue())  # the parent prints it, from the private record
+
+    def test_a_background_run_reuses_the_live_dashboard(self):
+        """A run started in the background names the dashboard already running, and opens no page."""
+        p = al.require_project(self.config())
+        with mock.patch.dict(os.environ, {"SUPERSPRINT_DASHBOARD": ""}), \
+                mock.patch.object(al.subprocess, "Popen", side_effect=AssertionError("started a server")):
+            got = al.autostart_dashboard(p)
+        self.assertEqual(got, {"url": self.server.url, "pid": os.getpid(), "started": False})
+        self.assertEqual(self.opened, [])
+
+    def test_a_background_run_starts_the_dashboard_and_opens_it(self):
+        p = al.require_project(self.config())
+        seen = []
+        real_popen = al.subprocess.Popen
+
+        def fake_popen(cmd, **kw):
+            if "serve" not in cmd:
+                return real_popen(cmd, **kw)
+            seen.append(cmd)
+            return mock.Mock(pid=os.getpid())
+        with mock.patch.dict(os.environ, {"SUPERSPRINT_DASHBOARD": ""}), \
+                mock.patch.object(dashboard, "live_record", return_value=None), \
+                mock.patch.object(al.subprocess, "Popen", fake_popen), \
+                mock.patch.object(dashboard, "wait_for_record", return_value=self.rec):
+            got = al.autostart_dashboard(p)
+            p.config["dashboard"] = {"open": False}
+            al.autostart_dashboard(p)
+        self.assertEqual(got, {"url": self.server.url, "pid": os.getpid(), "started": True})
+        self.assertEqual(len(seen), 2)
+        self.assertIn("--detached", seen[0])
+        self.assertEqual(self.opened, [self.server.url])  # `dashboard.open: false` keeps the second closed
+
+    def test_autostart_can_be_turned_off(self):
+        p = al.require_project(self.config())
+        with mock.patch.object(al, "start_dashboard", side_effect=AssertionError("started a server")):
+            with mock.patch.dict(os.environ, {"SUPERSPRINT_DASHBOARD": "off"}):
+                self.assertIsNone(al.autostart_dashboard(p))
+            with mock.patch.dict(os.environ, {"SUPERSPRINT_DASHBOARD": ""}):
+                p.config["dashboard"] = {"autostart": False}
+                self.assertIsNone(al.autostart_dashboard(p))
+
+    def test_a_dashboard_that_fails_to_start_never_stops_the_run(self):
+        p = al.require_project(self.config())
+        with mock.patch.dict(os.environ, {"SUPERSPRINT_DASHBOARD": ""}), \
+                mock.patch.object(al, "start_dashboard", side_effect=SystemExit("The dashboard did not start; see x")):
+            self.assertEqual(al.autostart_dashboard(p), {"error": "The dashboard did not start; see x"})
 
     def test_a_detached_server_prints_no_token(self):
         other = dashboard.make_server(self.state, 0)

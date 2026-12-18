@@ -7,6 +7,7 @@ runner: the board it serves, the drawer, and the actions it runs or refuses.
 
 from __future__ import annotations
 
+import copy
 import io
 import json
 import shutil
@@ -24,6 +25,7 @@ import boardview  # noqa: E402
 import runcase  # noqa: E402
 import runmodel  # noqa: E402
 import screens  # noqa: E402
+import stacking  # noqa: E402
 from runcase import board_case, ms  # noqa: E402
 from test_board import Base as BoardBase  # noqa: E402
 
@@ -59,6 +61,7 @@ class Base(unittest.TestCase):
         else:
             state, self.now, alive = root / ".supersprint", ms(case["now"]), False
             (state / "runs").mkdir(parents=True)
+        runcase.write_jobs(state / "runs", case.get("jobs") or [])  # read through the reader's alive, as the dashboard does
         self.case = case
         self.data = inputs_of(case)
 
@@ -253,6 +256,41 @@ class ActTest(Base):
         code, answer = live.act("resume")
         self.assertEqual((code, answer["notice"]["text"], self.calls), (409, "Only a stopped run can be resumed.", []))
 
+    def test_ship_runs_every_ticket_to_ship_as_one_job(self):
+        s = self.session("ready-to-ship")
+        shown = next(a for a in s.board["actions"] if a["id"] == "ship")["confirms"]
+        for confirms in (None, "0" * 16):  # what the sheet showed is not what the board shows now: nothing runs
+            code, answer = s.act("ship", [], None, confirms)
+            self.assertEqual((code, answer["notice"]["text"], self.calls),
+                             (409, "What it runs changed since the confirmation showed it: look at it again.", []))
+        code, answer = s.act("ship", [], None, shown)
+        preview = self.case["stack"]["stacks"][0]["preview"]
+        self.assertEqual((code, answer["ok"], self.calls),
+                         (200, True, [["ship", "825", "824", "--confirmed", stacking.digest(preview), "--detach"]]))
+        self.assertEqual(answer["notice"]["text"], "Shipping")
+        self.calls.clear()
+        self.assertEqual(s.act("ship", ["900"])[0], 409)  # ready to start, not to ship
+        self.assertEqual(s.act("ship", [], {"answer": "yes"})[0], 400)
+        self.assertEqual(s.act("publish")[0], 404)  # one confirmation: nothing publishes a second time
+        self.assertEqual(self.calls, [])
+
+    def test_a_waiting_ship_keeps_the_board_live_while_the_run_is(self):
+        jobs = copy.deepcopy(board_case("shipping")["jobs"])
+        jobs[0]["job"]["created"] = "2026-10-27T11:39:00"  # during the live run: the ship has the glance
+        s = self.session("mid-build", jobs=jobs)
+        self.assertEqual(s.board["glance"]["state"], "waiting")
+        self.assertTrue(s.live())
+
+    def test_a_ship_that_moves_on_reads_the_tracker_again(self):
+        s = self.session("shipping")
+        reads = self.reads
+        s.refresh()
+        self.assertEqual(self.reads, reads)  # nothing moved: the slow inputs are not read again
+        job = s.reader.runs_dir / self.case["jobs"][0]["id"] / "job.json"
+        job.write_text(json.dumps({**json.loads(job.read_text()), "phase": "finished", "outcome": "shipped"}))
+        s.refresh()
+        self.assertEqual(self.reads, reads + 1)
+
     def test_an_unknown_action_or_an_input_runs_nothing(self):
         s = self.session("mid-build")
         self.assertEqual(s.act("rm")[0], 404)
@@ -277,6 +315,103 @@ class ActTest(Base):
                 self.assertEqual(code, 400)
                 self.assertIn(says, answer["notice"]["text"])
         self.assertEqual(self.calls, [])
+
+    def test_a_new_ticket_runs_create_with_what_was_typed(self):
+        s = self.session("idle")
+        self.answer = (0, '{"id": "904", "ref": "#904", "column": "Backlog"}\n', "")
+        code, answer = s.act("new-ticket", [], {"title": "  -Fix the crash ", "description": "## Why\nIt crashes.",
+                                                "labels": ["bug", " ui ", "", "bug"]})
+        self.assertEqual((code, answer["ok"]), (200, True))
+        self.assertEqual(self.calls, [["create", "--title=-Fix the crash", "--desc=## Why\nIt crashes.", "--label=bug", "--label=ui"]])
+        self.assertEqual(answer["notice"]["text"], "Added #904 to the Backlog")
+        self.assertEqual(answer["created"], {"id": "904", "ref": "#904"})
+        self.calls.clear()
+        code, answer = s.act("new-ticket", [], {"title": "Only a title"})
+        self.assertEqual(self.calls, [["create", "--title=Only a title", "--desc="]])
+
+    def test_a_new_ticket_that_is_not_right_runs_nothing(self):
+        s = self.session("idle")
+        for given, says in ((None, "Type a title first."), ({"title": "  "}, "Type a title first."),
+                            ({"title": "x" * 201}, "at most 200"), ({"title": "a\nb"}, "on one line"),
+                            ({"title": "x", "description": "d" * 20001}, "at most 20000"),
+                            ({"title": "x", "labels": "bug"}, "Labels are"), ({"title": "x", "labels": ["l"] * 21}, "Labels are"),
+                            ({"title": "x", "labels": ["l" * 51]}, "Labels are"),
+                            ({"title": "x", "owner": "me"}, "This action takes only a title, a description, labels.")):
+            with self.subTest(given=given):
+                code, answer = s.act("new-ticket", [], given)
+                self.assertEqual(code, 400)
+                self.assertIn(says, answer["notice"]["text"])
+        self.assertEqual(s.act("new-ticket", ["900"], {"title": "x"})[0], 409)
+        self.assertEqual(self.calls, [])
+
+    def test_plan_tickets_starts_a_plan_job_with_the_brief(self):
+        s = self.session("idle")
+        self.answer = (0, '{"job": "plan-20261027-090000", "pid": 1, "log": "x"}\n', "")
+        code, answer = s.act("plan-job", [], {"brief": "  -Make runs cheap\nto keep "})
+        self.assertEqual((code, answer["ok"]), (200, True))
+        self.assertEqual(self.calls, [["plan", "--detach", "--", "-Make runs cheap\nto keep"]])
+        self.assertEqual(answer["notice"]["text"], "Planning · the drafts appear on the board")
+        self.calls.clear()
+        for given, says in ((None, "Type a brief first."), ({"brief": "x" * 4001}, "at most 4000"),
+                            ({"brief": "x", "title": "y"}, "This action takes only a brief.")):
+            with self.subTest(given=given):
+                code, answer = s.act("plan-job", [], given)
+                self.assertEqual(code, 400)
+                self.assertIn(says, answer["notice"]["text"])
+        self.assertEqual(s.act("plan-job", ["900"], {"brief": "x"})[0], 409)
+        self.assertEqual(self.calls, [])
+
+    def test_a_draft_is_accepted_edited_and_added_by_its_id(self):
+        s = self.session("planning")
+        job = "plan-20261027-084000"
+        self.assertEqual(s.act("accept-draft", ["draft-4"])[0], 200)
+        code, answer = s.act("edit-draft", ["draft-3"], {"title": " -Delete runs after two years ", "labels": ["runs"]})
+        self.assertEqual((code, answer["notice"]["text"]), (200, "Saved “-Delete runs after two years” · it is accepted"))
+        self.answer = (0, '{"added": [{"draft": "draft-1", "id": "904", "ref": "#904"}, {"draft": "draft-2", "id": "905", '
+                          '"ref": "#905"}], "rewritten": [], "warnings": [], "column": "Backlog"}\n', "")
+        code, answer = s.act("add-drafts", [job])
+        self.assertEqual((code, answer["notice"]["text"]), (200, "Added 2 tickets to the Backlog"))
+        self.assertEqual(self.calls, [["draft", job, "draft-4", "accept"],
+                                      ["draft", job, "draft-3", "edit", "--title=-Delete runs after two years", "--desc=", "--label=runs"],
+                                      ["draft", job, "--add"]])
+        self.calls.clear()
+        self.assertEqual(s.act("accept-draft", ["draft-9"])[0], 409)
+        self.assertEqual(s.act("edit-draft", ["draft-1"], {"title": "x", "owner": "me"})[0], 400)
+        self.assertEqual(s.act("accept-draft", ["draft-4"], {"title": "x"})[0], 400)  # it takes no input
+        self.assertEqual(self.calls, [])
+
+    def test_a_plan_job_s_question_is_answered_by_its_job_id(self):
+        s = self.session("planning-question")
+        job = "plan-20261027-085000"
+        self.assertEqual(s.payload()["board"]["attention"][0]["actions"], ["answer-job"])
+        code, answer = s.act("answer-job", [job], {"answer": " -Read both layouts "})
+        self.assertEqual((code, answer["notice"]["text"]), (200, "Answered · the planner drafts again with it"))
+        self.assertEqual(self.calls, [["answer", job, "--", "-Read both layouts"]])
+        self.calls.clear()
+        self.assertEqual(s.act("answer-job", [job], {"answer": ""})[0], 400)
+        self.assertEqual(s.act("answer-job", ["plan-20991231-000000"], {"answer": "x"})[0], 409)
+        self.assertEqual(s.act("answer", [job], {"answer": "x"})[0], 409)  # a ticket's answer is not a job's
+        self.assertEqual(self.calls, [])
+
+    def test_a_new_ticket_is_refused_where_the_tracker_can_t_add_one(self):
+        s = self.session("idle")
+        self.data["project"] = {**self.data["project"], "tracker": {"kind": "trello", "backlog": None,
+                                                                    "create": "The Trello tracker can't add tickets from the board yet."}}
+        self.feed.stale()
+        code, answer = s.act("new-ticket", [], {"title": "x"})
+        self.assertEqual((code, answer["notice"]["text"]), (409, "The Trello tracker can't add tickets from the board yet."))
+        self.assertEqual(self.calls, [])
+
+    def test_a_move_runs_move_between_backlog_and_ready(self):
+        s = self.session("idle")
+        self.answer = (0, "#902 Archive old runs -> Sprint Backlog\n", "")
+        code, answer = s.act("move-to-ready", ["902"])
+        self.assertEqual((code, answer["ok"], answer["notice"]["text"]), (200, True, "Moved #902 to Ready"))
+        self.assertEqual(s.act("move-to-backlog", ["900"])[0], 200)
+        self.assertEqual(self.calls, [["move", "902", "ready"], ["move", "900", "backlog"]])
+        self.assertEqual(s.act("move-to-ready", ["900"])[0], 409)  # it is ready already
+        self.assertEqual(s.act("move-to-backlog", ["900"], {"title": "x"})[0], 400)
+        self.assertEqual(len(self.calls), 2)
 
     def test_an_answer_is_refused_where_there_is_no_open_question(self):
         s = self.session("question-answered")  # an answer is on its way to the live runner

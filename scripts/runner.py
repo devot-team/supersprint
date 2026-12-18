@@ -352,14 +352,20 @@ def open_question(run_dir: Path, tid: str, state: dict | None = None) -> dict | 
     return {"text": text, "options": options, "plan": label, "answer": answer}
 
 
-def answers_note(answers: list[dict]) -> str:
-    """For the planner: the questions it asked before and the person's answers."""
+def answers_note(answers: list[dict], what: str = "planning this ticket") -> str:
+    """For the planner: the questions it asked before (`what` it was doing) and the person's answers."""
     if not answers:
         return ""
-    lines = ["## Your earlier questions", "", "You asked a person these before planning this ticket; their answers follow.", ""]
+    lines = ["## Your earlier questions", "", f"You asked a person these before {what}; their answers follow.", ""]
     for n, a in enumerate(answers, 1):
         lines += [f"{n}. Question: {a.get('question') or ''}", f"   Answer: {a['answer']}"]
     return "\n".join([*lines, "", "Plan with these answers; do not ask again."])
+
+
+def knowledge_index_note(index: str) -> str:
+    """For a planner: where the project knowledge's index is, or '' when the project has none."""
+    return (f"## Project knowledge\n\nClient transcripts, documents and test files are indexed in `{index}`, "
+            "with paths to readable text versions. Read the index, then only the items this ticket needs.") if index else ""
 
 
 @dataclass
@@ -420,6 +426,52 @@ class Run:
         s = json.loads((run_dir / "run.json").read_text())
         return cls(run_dir, s["project"], s["prepared"], s["agents"], s.get("models", {}),
                    s.get("timeoutMinutes", 30), s.get("agentArgs", {}), s.get("planOnly", False))
+
+
+JOB_FILE = "job.json"
+
+
+class Job:
+    """A job that is not a sprint run (a ship, or a plan), in its own folder under `runs/`: `job.json` holds its
+    kind and where it is, and `log.txt` what it did. It writes no run.json, so every reader that takes
+    the newest run.json for the newest run reads past it; `runmodel.jobs` reads these.
+
+    job.json: {id, kind, created, createdTs, ids, squash, hold, pid, phase (build, then publish, or
+    waiting for `ship --publish` when it holds; finished or failed), steps [{name, state, startMs, endMs, result}], stacks, built, warnings,
+    published {ticket: pr url}, failed [{cmd, error}], outcome, finished, error}. A plan job's (kind
+    plan) is {id, kind, created, createdTs, brief, pid, phase (plan, waiting on its `question` {text,
+    options, plan}, finished or failed), steps, usage {tokens, costUsd}, outcome (drafted), summary,
+    finished, error, question}; see `supersprint.py plan`."""
+
+    def __init__(self, job_dir: Path):
+        self.dir = Path(job_dir)
+        self.lock = threading.RLock()
+
+    @property
+    def id(self) -> str:
+        return self.dir.name
+
+    def state(self) -> dict:
+        path = self.dir / JOB_FILE
+        with self.lock:
+            try:
+                data = json.loads(path.read_text()) if path.is_file() else {}
+            except (OSError, ValueError):
+                data = {}
+            return data if isinstance(data, dict) else {}
+
+    def update(self, **changes) -> dict:
+        """Change some fields, atomically: a reader never sees half a file. The new state."""
+        with self.lock:
+            state = {**self.state(), **changes}
+            tmp = self.dir / (JOB_FILE + ".tmp")
+            tmp.write_text(json.dumps(state, indent=2))
+            tmp.replace(self.dir / JOB_FILE)
+            return state
+
+    def log(self, message: str) -> None:
+        with self.lock, open(self.dir / "log.txt", "a") as f:
+            f.write(f"{now()} {message}\n")
 
 
 class Heartbeat:
@@ -780,9 +832,7 @@ class Loop:
     def knowledge_note(self, picked: dict | None) -> str:
         """For the planner: where the index is. For later stages: the items the planner picked."""
         if picked is None:
-            index = self.p.get("knowledgeIndex")
-            return (f"## Project knowledge\n\nClient transcripts, documents and test files are indexed in `{index}`, "
-                    "with paths to readable text versions. Read the index, then only the items this ticket needs.") if index else ""
+            return knowledge_index_note(self.p.get("knowledgeIndex") or "")
         return knowledge.ticket_note(knowledge.resolve(Path(self.p["dir"]), picked.get("knowledge") or []))
 
     def values(self, t: dict, picked: dict | None = None, **extra) -> dict:

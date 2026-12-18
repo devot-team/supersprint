@@ -539,6 +539,312 @@ class ShipStackTest(unittest.TestCase):
         self.assertNotIn("sensitive:", three.read_text())
 
 
+def runmodel_state(state_dir: Path, job_id: str) -> str:
+    """How the board reads a ship job: its state in `runmodel.jobs`."""
+    import runmodel
+    return next(j["state"] for j in runmodel.jobs(state_dir / "runs") if j["id"] == job_id)
+
+
+class Shell:
+    """`supersprint.run_shell` for publishing: git commands run for real (they push to the local
+    origin), `gh pr create` answers with a PR address, other gh commands do nothing; `fail` names a
+    piece of a command that fails instead."""
+
+    def __init__(self, fail: str = ""):
+        self.calls, self.fail, self.n = [], fail, 40
+
+    def __call__(self, cmd, cwd):
+        import subprocess
+        self.calls.append(cmd)
+        if self.fail and self.fail in cmd:
+            return subprocess.CompletedProcess(cmd, 1, "", "! [rejected] (stale info)")
+        if cmd.startswith("git "):
+            return subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True)
+        if cmd.startswith("gh pr create"):
+            self.n += 1
+            return subprocess.CompletedProcess(cmd, 0, f"https://github.com/acme/app/pull/{self.n}\n", "")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+
+class ShipJobTest(unittest.TestCase):
+    """`supersprint.py ship`: the ship skill's steps as a job. It builds, then runs the exact commands
+    after checking nothing moved, then marks and moves the tickets. With `--hold` the build waits with
+    those commands, and `--publish` runs them."""
+
+    setUp_ = Repo.setUp
+    tearDown = Repo.tearDown
+    cli = Repo.cli
+    start = Repo.start
+    worktree = Repo.worktree
+    finish_ready = Repo.finish_ready
+    handoff = Repo.handoff
+    setUp = ShipStackTest.setUp
+    configure = ShipStackTest.configure
+    amend = ShipStackTest.amend
+
+    def two_ready(self):
+        self.start("1", "3")
+        self.finish_ready("1")
+        self.finish_ready("3", change="three = 3\n")
+        stacking.set_meta(self.state / "handoffs" / "3.md", "updated", "2099-01-01T00:00:00")
+
+    def ship(self, *args, agent=None, shell=None):
+        with mock.patch("adapters.run_agent", agent or Agent()), mock.patch.object(al, "run_shell", shell or Shell()):
+            return json.loads(self.cli("ship", *args))
+
+    def job(self, job_id):
+        import runner
+        return runner.Job(self.state / "runs" / job_id).state()
+
+    def tracker(self):
+        return {str(t["id"]): t["status"] for t in json.loads((self.state / "tickets.json").read_text())}
+
+    def test_one_ship_builds_then_runs_the_commands_the_plan_showed(self):
+        self.two_ready()
+        planned = json.loads(self.cli("stack", "plan"))
+        [preview] = [s["preview"] for s in planned["stacks"]]
+        self.assertFalse(any("commands" in s for s in planned["stacks"]))  # a plan's commands are only for reading
+        self.assertEqual(self.tracker(), {"1": "Todo", "2": "Todo", "3": "Todo"})
+        shell = Shell()
+        out = self.ship(shell=shell)
+        self.assertEqual(out["outcome"], "shipped")
+        job = self.job(out["job"])
+        self.assertEqual((job["phase"], job["outcome"]), ("finished", "shipped"))
+        self.assertEqual([s["name"] for s in job["steps"]], ["build", "verify", "stack 1"])
+        [built] = job["stacks"]
+        self.assertEqual(shell.calls, built["commands"])
+        # what the plan showed, with the commit and the lease the build filled in
+        import shlex
+        filled = list(preview)
+        for t in built["tickets"]:
+            to, q = f"refs/heads/{t['branch']}", shlex.quote
+            filled = [c.replace(q(to + ":") + stacking.LEASE_AT_BUILD, q(to + ":" + (t.get("remoteCommit") or "")))
+                       .replace(stacking.BUILT_COMMIT + q(":" + to), q(t["commit"] + ":" + to)) for c in filled]
+        self.assertEqual(filled, built["commands"])
+        self.assertEqual(self.tracker(), {"1": "Code Review", "2": "Todo", "3": "Code Review"})
+        for t in built["tickets"]:
+            self.assertIn("status: shipped", (self.state / "handoffs" / f"{t['id']}.md").read_text())
+
+    def test_a_ship_publishes_only_the_stacks_the_person_confirmed(self):
+        self.two_ready()
+        [preview] = [s["preview"] for s in json.loads(self.cli("stack", "plan"))["stacks"]]
+        shell = Shell()
+        out = self.ship("--confirmed", stacking.digest(preview), shell=shell)  # nothing changed since the plan
+        self.assertEqual(out["outcome"], "shipped")
+        self.assertEqual([s["name"] for s in self.job(out["job"])["steps"]], ["build", "confirm", "verify", "stack 1"])
+        self.assertTrue(shell.calls)
+
+    def test_a_ship_whose_stacks_changed_since_the_confirmation_pushes_nothing(self):
+        self.two_ready()
+        [preview] = [s["preview"] for s in json.loads(self.cli("stack", "plan"))["stacks"]]
+        note = self.state / "handoffs" / "3.md"  # after the plan was shown: the PR it opens is another
+        body = note.read_text()
+        self.assertIn("## PR title\n", body)
+        note.write_text(body.replace("## PR title\n", "## PR title\n\nfeat: another title\n\n## Was the title\n", 1))
+        shell = Shell()
+        with self.assertRaises(SystemExit):
+            self.ship("--confirmed", stacking.digest(preview), shell=shell)
+        self.assertEqual(shell.calls, [])
+        [job] = [j for j in (self.state / "runs").iterdir() if j.name.startswith("ship-")]
+        job = self.job(job.name)
+        self.assertEqual((job["phase"], job["outcome"]), ("failed", "failed"))
+        self.assertEqual([(s["name"], s["state"]) for s in job["steps"]], [("build", "done"), ("confirm", "failed")])
+        self.assertIn("The stacks changed since the confirmation showed them, so nothing was pushed", job["error"])
+        self.assertTrue(job["stacks"][0]["commands"])  # what it would have run, for the person to read
+        self.assertEqual(self.tracker(), {"1": "Todo", "2": "Todo", "3": "Todo"})
+
+    def test_a_held_build_waits_and_publish_runs_the_exact_commands_then_marks_and_moves(self):
+        self.two_ready()
+        built = self.ship("--hold")
+        job = self.job(built["job"])
+        self.assertEqual((job["kind"], job["phase"], job["ids"]), ("ship", "waiting", []))
+        self.assertEqual([[t["status"] for t in s["tickets"]] for s in built["stacks"]], [["built", "built"]])
+        self.assertEqual(self.tracker(), {"1": "Todo", "2": "Todo", "3": "Todo"})  # nothing moved yet
+        shell = Shell()
+        out = self.ship("--publish", built["job"], shell=shell)
+        self.assertEqual(shell.calls, built["stacks"][0]["commands"])  # exactly those, in order
+        self.assertEqual(out["outcome"], "shipped")
+        self.assertEqual(out["stacks"], [{"tickets": [{"id": "1", "ref": "#1", "pr": "https://github.com/acme/app/pull/41"},
+                                                      {"id": "3", "ref": "#3", "pr": "https://github.com/acme/app/pull/42"}]}])
+        for tid, n in (("1", 41), ("3", 42)):
+            note = (self.state / "handoffs" / f"{tid}.md").read_text()
+            self.assertIn("status: shipped", note)
+            self.assertIn(f"pr: https://github.com/acme/app/pull/{n}", note)
+            body = (self.state / "plans" / f"{tid}.pr.md").read_text()
+            self.assertTrue(body.startswith(f"#### Ticket [#{tid}]("), body)
+        self.assertEqual(self.tracker(), {"1": "Code Review", "2": "Todo", "3": "Code Review"})
+        for t in built["stacks"][0]["tickets"]:  # origin has exactly the built commits
+            self.assertEqual(git("-C", str(self.clone), "ls-remote", "origin", t["branch"]).split()[0], t["commit"])
+        job = self.job(built["job"])
+        self.assertEqual((job["phase"], job["outcome"]), ("finished", "shipped"))
+        self.assertEqual([s["name"] for s in job["steps"]], ["build", "verify", "stack 1"])
+
+    def test_a_body_written_after_the_build_wins(self):
+        self.two_ready()
+        built = self.ship("--hold")
+        (self.state / "plans").mkdir(exist_ok=True)
+        (self.state / "plans" / "1.pr.md").write_text("the skill's own body\n")
+        self.ship("--publish", built["job"])
+        self.assertEqual((self.state / "plans" / "1.pr.md").read_text(), "the skill's own body\n")
+
+    def test_a_failed_command_stops_its_stack_and_the_others_still_ship(self):
+        self.configure(stack="chains")
+        self.two_ready()
+        built = self.ship("--hold")
+        # #1 and #3 both sit on the trunk: publish them as two stacks, as two anchors would give
+        import runner
+        job = runner.Job(self.state / "runs" / built["job"])
+        [s] = job.state()["stacks"]
+        job.update(stacks=[{**s, "tickets": [t], "commands": [x["cmd"] for x in s["publish"] if x["id"] == t["id"]],
+                            "publish": [x for x in s["publish"] if x["id"] == t["id"]]} for t in s["tickets"]])
+        shell = Shell(fail="refs/heads/feat/1-one")  # #1's push is rejected
+        out = self.ship("--publish", built["job"], shell=shell)
+        self.assertEqual(len(shell.calls), 1 + 3)  # #1 stops at its push; #3 runs all three
+        self.assertEqual(out["outcome"], "partial")
+        self.assertEqual([t["pr"] for s in out["stacks"] for t in s["tickets"]], [None, "https://github.com/acme/app/pull/41"])
+        self.assertEqual(out["failed"][0]["id"], "1")
+        self.assertIn("run ship again", out["failed"][0]["error"])
+        self.assertIn("status: ready", (self.state / "handoffs" / "1.md").read_text())
+        self.assertEqual(self.tracker()["3"], "Code Review")
+
+    def test_publish_refuses_after_a_ticket_was_amended(self):
+        self.two_ready()
+        built = self.ship("--hold")
+        self.amend("3")
+        shell = Shell()
+        with self.assertRaises(SystemExit) as e:
+            self.ship("--publish", built["job"], shell=shell)
+        self.assertIn("#3: its branch is", str(e.exception.code))
+        self.assertEqual(shell.calls, [])
+        job = self.job(built["job"])
+        self.assertEqual((job["phase"], job["outcome"]), ("failed", "failed"))
+        with self.assertRaises(SystemExit):  # it is not waiting any more: build again
+            self.ship("--publish", built["job"], shell=shell)
+
+    def test_a_second_ship_is_refused_while_one_runs(self):
+        import os
+        import runner
+        self.two_ready()
+        d = stacking.new_job_dir(self.state)
+        runner.Job(d).update(kind="ship", created=runner.now(), phase="build", pid=os.getpid())
+        with self.assertRaises(SystemExit) as e:
+            self.ship()
+        self.assertIn("already running", str(e.exception.code))
+
+    def test_only_the_newest_ship_can_be_published(self):
+        self.two_ready()
+        first = self.ship("--hold")
+        second = self.ship("--hold")
+        self.assertNotEqual(first["job"], second["job"])
+        shell = Shell()
+        with self.assertRaises(SystemExit) as e:
+            self.ship("--publish", first["job"], shell=shell)
+        self.assertIn("not the newest", str(e.exception.code))
+        self.assertEqual(shell.calls, [])
+        self.assertEqual(self.ship("--publish", second["job"], shell=shell)["outcome"], "shipped")
+
+    def test_a_ticket_that_is_not_ready_is_refused_before_anything_starts(self):
+        self.two_ready()
+        with self.assertRaises(SystemExit) as e:
+            self.ship("2")
+        self.assertEqual(e.exception.code, "#2 is not ready to ship.")
+        self.assertEqual(list((self.state / "runs").glob("ship-*")), [])
+
+    def test_a_build_with_nothing_to_publish_ends_with_why(self):
+        self.configure(stack="chains")
+        self.start("1")
+        self.finish_ready("1")
+        (self.worktree("1") / "t1.py").write_text("y = 2\n")  # unstaged: it stops
+        built = self.ship()
+        job = self.job(built["job"])
+        self.assertEqual((job["phase"], job["outcome"]), ("finished", "stopped"))
+        self.assertIn("unstaged changes", job["error"])
+
+    def detached(self, *args):
+        """`ship` with the detached child's spawn recorded instead of run: (its output, the child's argv)."""
+        real, spawned = al.subprocess.Popen, []
+
+        def popen(cmd, *a, **kw):
+            if "--job" not in cmd:
+                return real(cmd, *a, **kw)  # git and the like run as usual
+            spawned.append(cmd)
+            self.assertTrue(kw.get("start_new_session"))
+            return mock.Mock(pid=4321)
+
+        with mock.patch.object(al.subprocess, "Popen", popen):
+            out = json.loads(self.cli("ship", *args))
+        self.assertEqual(len(spawned), 1)
+        return out, spawned[0]
+
+    def test_detach_starts_the_job_in_the_background_and_its_child_builds(self):
+        import os
+        self.two_ready()
+        out, argv = self.detached("1", "3", "--hold", "--detach")
+        self.assertEqual(argv[-3:], ["ship", "--job", out["job"]])
+        self.assertEqual(out["pid"], 4321)
+        job = self.job(out["job"])
+        self.assertEqual((job["phase"], job["pid"], job["ids"]), ("build", 4321, ["1", "3"]))
+        import runner
+        runner.Job(self.state / "runs" / out["job"]).update(pid=os.getpid())  # as the parent records the child
+        with mock.patch("adapters.run_agent", Agent()):
+            self.cli("ship", "--job", out["job"])
+        self.assertEqual(self.job(out["job"])["phase"], "waiting")
+        out2, argv = self.detached("--publish", out["job"], "--detach")
+        self.assertEqual((out2["job"], argv[-3:]), (out["job"], ["ship", "--job", out["job"]]))
+        self.assertEqual(self.job(out["job"])["phase"], "publish")  # claimed before the child starts
+
+    def test_a_detached_ship_publishes_in_its_child_after_the_build(self):
+        import os
+        import runner
+        self.two_ready()
+        out, _ = self.detached("--detach")
+        runner.Job(self.state / "runs" / out["job"]).update(pid=os.getpid())  # as the parent records the child
+        shell = Shell()
+        with mock.patch("adapters.run_agent", Agent()), mock.patch.object(al, "run_shell", shell):
+            self.cli("ship", "--job", out["job"])
+        job = self.job(out["job"])
+        self.assertEqual((job["phase"], job["outcome"]), ("finished", "shipped"))
+        self.assertEqual(shell.calls, job["stacks"][0]["commands"])
+
+    def test_publish_refuses_a_job_that_did_not_hold(self):
+        self.two_ready()
+        out = self.ship()
+        with self.assertRaises(SystemExit) as e:
+            self.ship("--publish", out["job"])
+        self.assertIn("not waiting to be published", str(e.exception.code))
+
+    def test_a_detached_ship_builds_in_its_own_process(self):
+        """The background half for real: the child finds the project from the config it is given, takes
+        the job over from its parent, and builds (no conflict here, so no agent is called)."""
+        import time
+        self.two_ready()
+        out = json.loads(self.cli("ship", "--hold", "--detach"))
+        deadline = time.monotonic() + 90
+        while self.job(out["job"]).get("phase") == "build" and time.monotonic() < deadline:
+            time.sleep(0.2)
+        job = self.job(out["job"])
+        log = (self.state / "runs" / out["job"] / "detached.log").read_text()
+        self.assertEqual(job["phase"], "waiting", log)
+        self.assertEqual(job["pid"], out["pid"])
+        self.assertEqual([t["status"] for s in job["stacks"] for t in s["tickets"]], ["built", "built"])
+        import os
+        os.waitpid(out["pid"], 0)  # it leaves once the job waits; this test spawned it, so it reaps it
+        self.assertEqual(runmodel_state(self.state, out["job"]), "waiting")
+
+    def test_the_default_body_fills_the_template(self):
+        self.start("1")
+        wt = self.worktree("1")
+        (wt / ".github").mkdir()
+        (wt / ".github" / "PULL_REQUEST_TEMPLATE.md").write_text(
+            "#### Ticket [XXX]()\n\n## Changes\n- \n\n## Testing\n<!-- how -->\n")
+        note = {"id": "1", "title": "One", "card": "https://example.com/c/1", "worktree": str(wt), "risk": "high",
+                "body": "## Testing\nRan the tests.\n\n## Risk\nThe parser.\n\n## How to revert\nRevert it.\n\n"
+                        "## PR changes\n- Reads less.\n- Writes more.\n"}
+        body = al.pr_body(al.require_project(), note)
+        self.assertEqual(body, "#### Ticket [#1](https://example.com/c/1)\n\n## Changes\n\n- Reads less.\n- Writes more.\n\n"
+                               "## Testing\n\nRan the tests.\n\n## Risk\n\nThe parser.\n\n## How to revert\n\nRevert it.\n")
+
+
 class PlanTest(unittest.TestCase):
     """Which stack the tickets join: the trunk, the user's own open stack, or someone else's branch."""
 

@@ -30,6 +30,7 @@ built, not whatever the branches are by then, and `verify` checks first that no 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shlex
@@ -627,35 +628,76 @@ class Builder:
 
 # --- the commands for the ship skill ----------------------------------------------
 
-def commands(stacks: list[dict], repo: str, root: str, state_dir: Path, prs: list[dict], draft: bool) -> None:
-    """Add the publish commands to each stack that has no stopped ticket.
+BUILT_COMMIT = "<built commit>"  # what a plan's commands show for the commit its build makes
+LEASE_AT_BUILD = "<origin's tip at build>"  # and for the remote branch the build reads: the push's lease
 
-    A stopped ticket publishes nothing in its stack, including the tickets built below it."""
+
+def commands(stacks: list[dict], repo: str, root: str, state_dir: Path, prs: list[dict], draft: bool,
+             preview: bool = False) -> None:
+    """Add the publish commands to each stack that has no stopped ticket: `commands`, the exact
+    strings, and `publish`, the same ones in the same order, each with the ticket it is for and its
+    kind (push, upstream, pr-edit, pr-create or link). A ticket whose pull request is open gets its
+    `prUrl`.
+
+    A stopped ticket publishes nothing in its stack, including the tickets built below it.
+
+    With `preview` (a plan, before any build), each stack gets `preview` instead: the same commands
+    for every ticket in it as if it built, with `BUILT_COMMIT` and `LEASE_AT_BUILD` where the build
+    fills in the commit and the lease. They are for reading; only a build's `commands` run."""
     by_head = {p["headRefName"]: p for p in prs}
     for s in stacks:
         if s.get("stoppedAt"):
-            s["commands"] = []
+            s["commands"], s["publish"] = [], []
             continue
-        cmds, built = [], [t for t in s["tickets"] if t.get("status") == "built"]
+        steps, as_shown = [], {}  # a build's pushes as its plan shows them, by their place in `steps`
+        built = list(s["tickets"]) if preview else [t for t in s["tickets"] if t.get("status") == "built"]
         for t in built:
             q, wt, branch = shlex.quote, shlex.quote(t["worktree"]), t["branch"]
             # Exactly the built commit, and only over the remote branch seen at build time (none: it must not exist).
             # `-u` sets no upstream for a commit as the source, so `branch --set-upstream-to` does.
-            cmds.append(f"git -C {wt} push --force-with-lease={q(f'refs/heads/{branch}:' + (t.get('remoteCommit') or ''))} "
-                        f"origin {q(t['commit'] + ':refs/heads/' + branch)}")
-            cmds.append(f"git -C {wt} branch --set-upstream-to={q('origin/' + branch)} {q(branch)}")
+            shown = (f"git -C {wt} push --force-with-lease={q(f'refs/heads/{branch}:')}{LEASE_AT_BUILD} origin "
+                     f"{BUILT_COMMIT}{q(':refs/heads/' + branch)}")
+            if preview:
+                steps.append((t["id"], "push", shown))
+            else:
+                lease, source = q(f"refs/heads/{branch}:" + (t.get("remoteCommit") or "")), q(t["commit"] + ":refs/heads/" + branch)
+                steps.append((t["id"], "push", f"git -C {wt} push --force-with-lease={lease} origin {source}"))
+                as_shown[len(steps) - 1] = shown
+            steps.append((t["id"], "upstream", f"git -C {wt} branch --set-upstream-to={q('origin/' + branch)} {q(branch)}"))
             pr = by_head.get(t["branch"])
             if pr:
-                cmds.append(f"gh pr edit {pr['number']} -R {q(repo)} --base {q(t['parent'])}")
+                if pr.get("url") and not preview:
+                    t["prUrl"] = pr["url"]
+                steps.append((t["id"], "pr-edit", f"gh pr edit {pr['number']} -R {q(repo)} --base {q(t['parent'])}"))
             else:
                 body = Path(t.get("path") or "").read_text() if t.get("path") else ""
                 title = section(body, "PR title") or t.get("title") or t["branch"]
-                cmds.append(f"gh pr create -R {q(repo)} --head {q(t['branch'])} --base {q(t['parent'])} --title {q(title)} "
-                            f"--body-file {q(str(state_dir / 'plans' / (t['id'] + '.pr.md')))}" + (" --draft" if draft else ""))
+                steps.append((t["id"], "pr-create",
+                              f"gh pr create -R {q(repo)} --head {q(t['branch'])} --base {q(t['parent'])} --title {q(title)} "
+                              f"--body-file {q(str(state_dir / 'plans' / (t['id'] + '.pr.md')))}" + (" --draft" if draft else "")))
         if s["link"] and len(s["anchor"]["prs"]) + len(built) > 1 and built:
-            cmds.append(f"cd {shlex.quote(root)} && gh stack link " + " ".join(
-                [str(n) for n in s["anchor"]["prs"]] + [shlex.quote(t["branch"]) for t in built]))
-        s["commands"] = cmds
+            steps.append(("", "link", f"cd {shlex.quote(root)} && gh stack link " + " ".join(
+                [str(n) for n in s["anchor"]["prs"]] + [shlex.quote(t["branch"]) for t in built])))
+        if preview:
+            s["preview"] = [cmd for _, _, cmd in steps]
+            continue
+        s["commands"] = [cmd for _, _, cmd in steps]
+        # The same commands as a plan shows them, with the placeholders put back: what `unconfirmed` checks.
+        s["preview"] = [as_shown.get(i, cmd) for i, (_, _, cmd) in enumerate(steps)]
+        s["publish"] = [{"id": tid, "kind": kind, "cmd": cmd} for tid, kind, cmd in steps]
+
+
+def digest(lines: list[str] | tuple[str, ...]) -> str:
+    """A short fingerprint of some lines: a stack's commands as its plan shows them (`preview`), or
+    all that a ship's confirmation showed. How a ship publishes only what the person confirmed."""
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16]
+
+
+def unconfirmed(stacks: list[dict], confirmed: list[str]) -> list[str]:
+    """Of the stacks a build gives commands for, those whose commands, as a plan shows them
+    (`preview`), are not one of the `confirmed` stacks (each a `digest`): each as its branches."""
+    return [", ".join(t["branch"] for t in s["tickets"] if t.get("status") == "built")
+            for s in stacks if s.get("commands") and digest(s.get("preview") or []) not in confirmed]
 
 
 def built_record(stacks: list[dict], ref: Callable[[str], str]) -> dict:
@@ -711,5 +753,20 @@ def gh_stack_installed() -> bool:
         return False
 
 
-def run_dir_for(state_dir: Path) -> Path:
-    return state_dir / "runs" / ("ship-" + time.strftime("%Y%m%d-%H%M%S"))
+def run_dir_for(state_dir: Path, prefix: str = "ship") -> Path:
+    return state_dir / "runs" / (f"{prefix}-" + time.strftime("%Y%m%d-%H%M%S"))
+
+
+def new_job_dir(state_dir: Path, prefix: str = "ship") -> Path:
+    """A new, empty `runs/<prefix>-<time>` folder for a job (a ship, or a plan): `-2`, `-3`, … when
+    one started in the same second."""
+    first = run_dir_for(state_dir, prefix)
+    first.parent.mkdir(parents=True, exist_ok=True)
+    for n in range(1, 1000):
+        d = first if n == 1 else first.with_name(f"{first.name}-{n}")
+        try:
+            d.mkdir()
+            return d
+        except FileExistsError:
+            continue
+    raise RuntimeError(f"Too many {prefix} jobs in one second under {first.parent}")

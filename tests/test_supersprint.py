@@ -358,6 +358,118 @@ ISSUES = [  # a GitHub project's items, as `gh project item-list --format json` 
 ]
 
 
+class FileCreateTest(unittest.TestCase):
+    """`create` adds a ticket to the file tracker's backlog; `move ID backlog` moves one there."""
+
+    TICKETS = [{"id": "BRD-2", "name": "Two", "status": "Todo"}, {"id": "BRD-10", "name": "Ten", "status": "Todo"},
+               {"id": 7, "name": "Plain", "status": "Done"}, {"id": "BRD-3", "name": "Three", "status": "Todo"}]
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.state = self.tmp / ".supersprint"
+        self.state.mkdir()
+        self.write_config({})
+        self.write_tickets(self.TICKETS)
+
+    def write_config(self, tracker: dict) -> None:
+        cfg = al.merged(al.DEFAULT_CONFIG, {"repo": "o/app", "tracker": {
+            "type": "file", "columns": {"ready": "Todo"}, "show": ["Todo"], "done": ["Done"], **tracker}})
+        (self.state / "config.json").write_text(json.dumps(cfg))
+
+    def write_tickets(self, tickets: list) -> None:
+        (self.state / "tickets.json").write_text(json.dumps(tickets))
+
+    def tickets(self) -> list[dict]:
+        return json.loads((self.state / "tickets.json").read_text())
+
+    def run_cli(self, *argv):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            al.main(["--config", str(self.state / "config.json"), *argv])
+        return buf.getvalue()
+
+    def test_create_adds_a_ticket_to_the_backlog_and_prints_one_json_line(self):
+        out = self.run_cli("create", "--title=-Search runs", "--desc=## Why\nFind one.", "--label", "runs",
+                           "--label", "ui", "--blocker", "brd-2", "--blocker", "BRD-10")
+        self.assertEqual(out.count("\n"), 1)
+        self.assertEqual(json.loads(out), {"id": "BRD-11", "ref": "BRD-11", "column": "Backlog"})
+        self.assertEqual(self.tickets()[-1], {"id": "BRD-11", "name": "-Search runs", "status": "Backlog",
+                                              "desc": "## Why\nFind one.", "labels": ["runs", "ui"], "blockers": ["BRD-2", "BRD-10"]})
+        self.assertEqual(al.stage_of(al.find_project(config_file=self.state / "config.json"), "Backlog"), "backlog")
+        self.assertEqual(list(self.state.glob(".*.tmp")), [])  # written whole, through a temporary file
+
+    def test_the_id_follows_the_prefix_of_the_config_or_the_last_ticket(self):
+        self.write_config({"idPrefix": "APP"})
+        self.assertEqual(json.loads(self.run_cli("create", "--title=A"))["id"], "APP-1")
+        self.write_config({})
+        self.assertEqual(json.loads(self.run_cli("create", "--title=B"))["id"], "APP-2")  # the last ticket is APP-1 now
+        self.write_tickets([{"id": 3, "name": "x", "status": "Todo"}, {"id": "12", "name": "y", "status": "Todo"}])
+        self.assertEqual(json.loads(self.run_cli("create", "--title=C")), {"id": "13", "ref": "#13", "column": "Backlog"})
+        self.write_tickets([])
+        self.assertEqual(json.loads(self.run_cli("create", "--title=D"))["id"], "1")
+
+    def test_the_backlog_column_comes_from_the_config(self):
+        self.write_config({"columns": {"ready": "Todo", "backlog": "Icebox"}})
+        self.assertEqual(json.loads(self.run_cli("create", "--title=A"))["column"], "Icebox")
+        self.run_cli("move", "BRD-2", "backlog")
+        self.assertEqual(next(t for t in self.tickets() if t["id"] == "BRD-2")["status"], "Icebox")
+        self.run_cli("move", "BRD-2", "ready")
+        self.assertEqual(next(t for t in self.tickets() if t["id"] == "BRD-2")["status"], "Todo")
+
+    def test_move_to_the_backlog_without_a_column_on_the_file_tracker_uses_backlog(self):
+        self.run_cli("move", "BRD-3", "backlog")
+        self.assertEqual(next(t for t in self.tickets() if t["id"] == "BRD-3")["status"], "Backlog")
+
+    def test_create_refuses_an_unknown_blocker_and_a_bad_title(self):
+        before = self.tickets()
+        for argv, says in ((["--title=A", "--blocker", "BRD-99"], "No such ticket to wait on: BRD-99"),
+                           (["--title=  "], "A title is one line"), (["--title=a\nb"], "A title is one line"),
+                           (["--title=" + "x" * 201], "A title is one line")):
+            with self.subTest(argv=argv), self.assertRaisesRegex(SystemExit, says):
+                self.run_cli("create", *argv)
+        self.assertEqual(self.tickets(), before)
+
+    def test_check_ticket_holds_the_rules_create_and_an_added_draft_share(self):
+        self.assertEqual(al.check_ticket("  Fix it ", "## Why", [" ui", "ui", "", "api"]), ("Fix it", "## Why", ["ui", "api"]))
+        for args, says in ((("", "", []), "A title is one line"), (("a\rb", "", []), "A title is one line"),
+                           (("A", "x\x00", []), "A description is text"), (("A", "x" * 20001, []), "A description is text"),
+                           (("A", "", ["x" * 51]), "Labels are at most"), (("A", "", [str(i) for i in range(21)]), "Labels are at most")):
+            with self.subTest(args=args), self.assertRaisesRegex(SystemExit, says):
+                al.check_ticket(*args)
+
+    def test_rewrite_replaces_a_ticket_in_place(self):
+        t = al.tracker_for(al.find_project(config_file=self.state / "config.json"))
+        got = t.rewrite("BRD-3", "Three again", "## Why\nNew.", ["ui"], ["brd-2"])
+        self.assertEqual(got, {"id": "BRD-3", "ref": "BRD-3", "url": ""})
+        self.assertEqual(self.tickets()[-1], {"id": "BRD-3", "name": "Three again", "status": "Todo", "desc": "## Why\nNew.",
+                                              "labels": ["ui"], "blockers": ["BRD-2"]})
+        before = self.tickets()
+        for args, says in ((("BRD-3", "x", "", [], ["BRD-99"]), "No such ticket to wait on"),
+                           (("BRD-3", "x", "", [], ["BRD-3"]), "No such ticket to wait on"),
+                           (("BRD-42", "x", "", [], []), "No ticket BRD-42")):
+            with self.subTest(args=args), self.assertRaisesRegex(RuntimeError, says):
+                t.rewrite(*args)
+        self.assertEqual(self.tickets(), before)
+        with self.assertRaises(NotImplementedError):
+            al.Tracker({}, "o/app").rewrite("1", "x", "", [], [])
+
+    def test_another_tracker_says_why_it_cannot_create(self):
+        cfg = json.loads((self.state / "config.json").read_text())
+        cfg["tracker"] = {**cfg["tracker"], "type": "trello", "board": "b"}
+        (self.state / "config.json").write_text(json.dumps(cfg))
+        with self.assertRaisesRegex(SystemExit, "The Trello tracker can't add tickets from the board yet."):
+            self.run_cli("create", "--title=A")
+        p = al.find_project(config_file=self.state / "config.json")
+        self.assertEqual(al.tracker_info(p), {"kind": "trello", "backlog": None,
+                                              "create": "The Trello tracker can't add tickets from the board yet."})
+        with self.assertRaisesRegex(SystemExit, "set tracker.columns.backlog"):
+            al.move_ticket(p, "1", "backlog")
+        cfg["tracker"]["columns"]["backlog"] = "Icebox"
+        (self.state / "config.json").write_text(json.dumps(cfg))
+        self.assertEqual(al.tracker_info(al.find_project(config_file=self.state / "config.json"))["backlog"], "Icebox")
+
+
 class GitHubCloneLayoutTest(Base):
     """A plain clone, a GitHub Projects board, state kept inside .git."""
 

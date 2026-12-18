@@ -46,7 +46,7 @@ If the user gave no board URL, ask which tracker the team uses:
 | Trello | `https://trello.com/b/<id>/<name>` | `TRELLO_KEY`, `TRELLO_TOKEN` |
 | GitHub Projects | `https://github.com/orgs/<org>/projects/<n>` or `/users/<user>/projects/<n>` | `gh auth refresh -s project` |
 | Jira | `https://<site>.atlassian.net/jira/software/projects/<KEY>/boards/<n>` | `JIRA_EMAIL`, `JIRA_API_TOKEN` |
-| File (no board yet) | none | none; the tickets go in `tickets.json` in the state folder: `[{id, name, status, desc, labels, blockers}]` |
+| File (no board yet) | none | none; the tickets go in `tickets.json` in the state folder: `[{id, name, status, desc, labels, blockers}]`. A ticket added from the board goes to `Backlog` (or `tracker.columns.backlog`) |
 
 Then run `$AL detect --tracker-url "<url>"` again. It fills in the tracker.
 
