@@ -3,7 +3,9 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org/); before 1.0, a
 minor version can change configuration keys, and its entry says how to update.
 
-## Unreleased
+## 0.13.0 (2026-12-18)
+
+The board: run, watch and ship a sprint from the browser. It opens by itself when a sprint starts.
 
 ### Added
 
@@ -85,10 +87,23 @@ minor version can change configuration keys, and its entry says how to update.
 
 ### Changed
 
+- **The board looks as designed.** A warm dark page with serif type: the header offers only what can
+  run now, with one green call to action; Board and Drafts tabs; a job strip with a state pill,
+  progress, the four stages' counts and the time left; amber needs-you cards; columns with dashed
+  empty states; and cards with a four-part pipeline bar and a status line in the column's colour.
 - **The panel reads a run only through the run model.** Its ticket and agent drill-down asks
   `supersprint.py detail`, and its Board, Runs and Ship screens ask `supersprint.py factory`, so the
   panel, the dashboard and the CLI show the same numbers and words. The panel reads no run file but
   `snapshot.json`.
+
+### How to update
+
+1. Update the plugin from `/plugin`.
+2. A dashboard that an older version started keeps running the old page: end it with
+   `supersprint.py serve --stop`. The next sprint starts the new one.
+3. Optional config keys: `dashboard` (`{"autostart": false}` keeps the dashboard from starting with
+   a run, `{"open": false}` starts it without opening the browser) and, for the file tracker,
+   `tracker.columns.backlog` (the board's Backlog column).
 
 ## 0.12.1 (2026-12-08)
 
